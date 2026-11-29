@@ -10,7 +10,7 @@ from researchdesk.model_budget import model_budget_for
 
 
 @pytest.mark.parametrize("scenario", [
-    "valid", "invalid_mapping", "no_budget", "resume", "interrupted_request", "default", "fenced",
+    "valid", "invalid_mapping", "no_budget", "resume", "interrupted_request", "default", "fenced", "workbench",
 ])
 def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
     source_file = tmp_path / "source.md"
@@ -46,6 +46,32 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
 
     monkeypatch.setattr(recovery, "run_graph", fake_graph)
     monkeypatch.setattr(citation_repair, "request_mapping", fake_mapping)
+
+    if scenario == "workbench":
+        pytest.importorskip("fastapi")
+        from fastapi.testclient import TestClient
+        from researchdesk import web
+
+        monkeypatch.setattr(web.Runs, "launch", lambda self, job, action: web.worker(
+            self.root, job.name, action))
+        with TestClient(web.create_app(output, allow_live=True), base_url="http://127.0.0.1") as client:
+            page = client.get("/").text
+            assert 'id="repair-unknown-citations"' in page and 'id="citation-repair"' in page
+            assert client.post("/api/runs", json={"repair_unknown_citations": True}).status_code == 422
+            start = client.post("/api/runs", json={
+                "mode": "local", "question": "Does it support logs?",
+                "notes": "The system supports audit logs.", "max_model_calls": 2,
+                "repair_unknown_citations": True,
+            })
+            assert start.status_code == 202
+            url = "/api/runs/" + start.json()["id"]
+            run = client.get(url).json()
+            assert run["status"] == "completed" and len(requests) == 1
+            assert unknown not in run["report"]
+            repair = {"request_state": "completed", "replacement_count": 1}
+            assert run["metrics"]["citation_repair"] == repair
+            assert client.get(url + "/run-summary.json").json()["metrics"]["citation_repair"] == repair
+        return
 
     if scenario == "resume":
         save_report = Ledger.save_report

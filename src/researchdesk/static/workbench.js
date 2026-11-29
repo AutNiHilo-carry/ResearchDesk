@@ -432,6 +432,18 @@ function renderRun(run) {
       "· 匹配 " + check.matched + "/" + check.total +
       " · 未通过 " + check.mismatched + " · 缺失 " + check.missing;
   }
+  const repair = run.metrics.citation_repair;
+  const repairSummary = byId("citation-repair");
+  repairSummary.hidden = !repair;
+  if (repair) {
+    repairSummary.textContent = repair.replacement_count
+      ? `已记录 ${repair.replacement_count} 个引用编号替换`
+      : {
+          reserved: "引用修订已占用一次模型额度，结果尚未记录",
+          failed: "引用修订请求失败",
+          completed: "引用修订已返回，未记录可用的替换编号",
+        }[repair.request_state];
+  }
   const demo = byId("recovery-demo-state");
   demo.hidden = run.mode !== "recovery_demo";
   if (!demo.hidden) {
@@ -588,7 +600,8 @@ byId("research-form").addEventListener("submit", (event) => {
     if (data.recovery_point === "model_response") data.recovery_budget = Number(byId("recovery-budget").value);
   } else if (mode !== "demo") {
     data = { mode, question: byId("question").value, notes: mode === "local" ? byId("notes").value : "",
-      max_model_calls: Number(byId("budget").value) };
+      max_model_calls: Number(byId("budget").value),
+      repair_unknown_citations: byId("repair-unknown-citations").checked };
   }
   void changeRun("/api/runs", data);
 });

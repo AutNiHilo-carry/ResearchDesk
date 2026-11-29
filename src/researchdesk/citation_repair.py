@@ -107,3 +107,21 @@ def substitute(report, replacements):
 def valid_mapping(replacements, unknown, evidence):
     return (isinstance(replacements, dict) and replacements.keys() == unknown
             and all(isinstance(value, str) and value in evidence for value in replacements.values()))
+
+
+def repair_snapshot(connection):
+    """Expose the durable request state and replacement count without report text."""
+    if connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_call_reservations'"
+    ).fetchone() is None:
+        return None
+    reservation = connection.execute(
+        "SELECT state FROM model_call_reservations WHERE call_id=?", (CALL_ID,)
+    ).fetchone()
+    if reservation is None:
+        return None
+    receipt = connection.execute(
+        "SELECT payload FROM records WHERE kind='citation_repair' AND id=?", (CALL_ID,)
+    ).fetchone()
+    count = len(json.loads(receipt[0])["replacements"]) if receipt else 0
+    return dict(request_state=reservation[0], replacement_count=count)

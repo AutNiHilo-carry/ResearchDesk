@@ -59,6 +59,10 @@ select {
 }
 textarea { resize: vertical; line-height: 1.55; }
 input[type="number"] { width: 8rem; }
+label[for="repair-unknown-citations"] {
+  display: flex; align-items: baseline; gap: .55rem; line-height: 1.5;
+}
+#repair-unknown-citations { width: auto; flex: none; }
 .help, .muted { color: var(--muted); line-height: 1.6; }
 .help { margin: .55rem 0 0; font-size: .875rem; }
 .form-actions { margin-top: 1.3rem; }

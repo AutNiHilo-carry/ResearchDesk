@@ -65,6 +65,10 @@
             </div>
             <label for="budget">最多模型调用次数</label>
             <input id="budget" name="budget" type="number" min="1" max="12" value="6">
+            <label for="repair-unknown-citations">
+              <input id="repair-unknown-citations" type="checkbox">
+              检查正文上限（200 字符），必要时用 1 次剩余模型额度修正无效引用
+            </label>
           </div>
           <div class="form-actions">
             <button id="start" class="primary" type="submit" disabled>运行离线示例</button>
@@ -147,6 +151,7 @@
               <a id="download-report" class="secondary run-download" download hidden>下载报告与证据</a>
             </div>
             <p id="citation-check" class="help" hidden></p>
+            <p id="citation-repair" class="help" hidden></p>
             <button id="locate-citation-issue" class="secondary" type="button" hidden>定位首个问题引用</button>
             <div id="report" class="prose"></div>
           </article>

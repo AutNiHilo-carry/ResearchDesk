@@ -45,11 +45,14 @@ class ResearchRequest(BaseModel):
     recovery_point: Literal["report", "receipt", "model_response", "evidence"] | None = None
     recovery_budget: Literal[1, 3] | None = None
     max_model_calls: int = Field(default=6, ge=1, le=12)
+    repair_unknown_citations: bool = False
 
     @model_validator(mode="after")
     def require_inputs(self):
         if self.mode in LIVE_MODES and not self.question:
             raise ValueError("A research question is required.")
+        if self.repair_unknown_citations and self.mode not in LIVE_MODES:
+            raise ValueError("Citation repair is only available for live research.")
         if self.mode == "recovery_demo" and self.question:
             raise ValueError("The offline recovery demo uses a fixed question.")
         if self.recovery_point is not None and self.mode != "recovery_demo":
@@ -101,6 +104,8 @@ def worker(root, run_id, action):
                          "--tool-retries", "0"])
             if request["mode"] in {"local", "recovery_demo"}:
                 args.extend(["--local-only", "--document", str(job / "notes.md")])
+            if request.get("repair_unknown_citations", False):
+                args.extend(["--final-body-limit", "200", "--repair-unknown-citations"])
             args.extend(["--", request["question"]])
         save_json(job / "attempt.json", {"status": "running"})
         code = 1
@@ -208,6 +213,7 @@ class Runs:
         save_json(job / "job.json", dict(mode=request.mode, question=question,
                                         recovery_point=(request.recovery_point or "report") if recovery_demo else None,
                                         max_model_calls=(request.recovery_budget or 3) if recovery_demo else request.max_model_calls,
+                                        repair_unknown_citations=request.repair_unknown_citations,
                                         created_at=now()))
         self.launch(job, "start")
         return job
@@ -437,7 +443,7 @@ def report_with_evidence(report, citations):
 
 def read_run_observability(directory):
     try:
-        metrics, events = run_metrics_snapshot(directory, count_evidence=True)
+        metrics, events = run_metrics_snapshot(directory, count_evidence=True, include_citation_repair=True)
     except sqlite3.Error:
         metrics, events = {}, []
     activity = []
@@ -448,6 +454,8 @@ def read_run_observability(directory):
     public_metrics = {key: metrics.get(key) for key in
                       ("model_calls", "tool_calls", "provider_requests", "tool_successes",
                        "tool_outcomes", "tool_success_rate", "retry_count", "recovery_replays", "evidence_count")}
+    if "citation_repair" in metrics:
+        public_metrics["citation_repair"] = metrics["citation_repair"]
     return public_metrics, activity
 
 
