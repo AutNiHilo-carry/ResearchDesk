@@ -65,9 +65,13 @@
             </div>
             <label for="budget">最多模型调用次数</label>
             <input id="budget" name="budget" type="number" min="1" max="12" value="6">
+            <label class="form-checkbox" for="checked-workflow">
+              <input id="checked-workflow" type="checkbox">
+              研究后核查整篇报告的引用，必要时修订一次
+            </label>
             <label for="final-body-limit">正文字符上限（可选）</label>
             <input id="final-body-limit" name="final-body-limit" type="number" min="1" max="100000" placeholder="留空不限">
-            <label for="repair-unknown-citations">
+            <label class="form-checkbox" for="repair-unknown-citations">
               <input id="repair-unknown-citations" type="checkbox">
               修复无效引用并核对引文（必要时用 2 次剩余模型额度）
             </label>
@@ -149,11 +153,12 @@
         <div class="result-layout">
           <article class="surface report">
             <div class="report-header">
-              <h2>研究报告</h2>
+              <h2 id="report-heading">研究报告</h2>
               <a id="download-report" class="secondary run-download" download hidden>下载报告与证据</a>
             </div>
             <p id="citation-check" class="help" hidden></p>
             <p id="citation-repair" class="help" hidden></p>
+            <p id="quality-workflow-result" class="help" hidden></p>
             <button id="locate-citation-issue" class="secondary" type="button" hidden>定位首个问题引用</button>
             <div id="report" class="prose"></div>
           </article>

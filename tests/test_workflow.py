@@ -82,6 +82,70 @@ def repair_fixture(checker, calls):
     return repair
 
 
+@pytest.mark.parametrize("scenario", ["supported", "unsupported", "interrupted"])
+def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scenario):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from researchdesk import cli, recovery, web
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "scripted")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "fixture")
+    monkeypatch.setattr(cli, "load_dotenv", lambda: None)
+    runs, repairs = [], []
+    checker = Checker("unsupported" if scenario == "unsupported" else "supported")
+
+    def graph(ledger, *_args, **_kwargs):
+        runs.append(ledger.directory.name)
+        if scenario == "interrupted" and len(runs) == 1:
+            raise KeyboardInterrupt
+        source, = ledger.sources.values()
+        evidence = ledger.add_evidence("Audit logs", source["id"], source["content"])
+        budget = model_budget_for(ledger)
+        budget.admit("fixture-research", "generation")
+        budget.finish("fixture-research", "completed", checker.usage)
+        return {"messages": [AIMessage(content=f"Audit logs are supported.[{evidence['id']}]")]}
+
+    monkeypatch.setattr(recovery, "run_graph", graph)
+    monkeypatch.setattr(orchestration, "run_workflow", lambda directory: run_workflow(
+        directory, repair_runner=repair_fixture(checker, repairs)))
+    monkeypatch.setattr(web.Runs, "launch", lambda self, job, action: web.worker(self.root, job.name, action))
+    with TestClient(web.create_app(tmp_path, allow_live=True), base_url="http://127.0.0.1") as client:
+        assert 'id="checked-workflow"' in client.get("/").text
+        assert client.post("/api/runs", json={"checked_workflow": True}).status_code == 422
+        body = {"mode": "local", "question": "Does it support audit logs?", "notes": "Audit logs are supported.",
+                "checked_workflow": True, "max_model_calls": 4}
+        assert client.post("/api/runs", json=dict(body, repair_unknown_citations=True)).status_code == 422
+        started = client.post("/api/runs", json=body)
+        assert started.status_code == 202
+        run_id = started.json()["id"]
+        url = "/api/runs/" + run_id
+        if scenario == "interrupted":
+            assert started.json()["can_resume"]
+            resumed = client.post(url + "/resume")
+            assert resumed.status_code == 202 and resumed.json()["id"] == run_id
+            assert len(runs) == 2 and runs[0] == runs[1]
+        result = client.get(url)
+        assert result.status_code == 200
+        detail = result.json()
+        assert detail["model_limit"] == 4 and detail["quality"]["human_review"] == "pending"
+        assert client.get(url + "/run-summary.json").json()["quality"] == detail["quality"]
+        report = client.get(url + "/report.zip")
+        if scenario == "unsupported":
+            assert detail["status"] == detail["quality"]["status"] == "needs_review"
+            assert detail["quality"]["repair_rounds"] == 1 and checker.calls == 2
+            assert "Audit logs" in detail["report"] and report.status_code == 409
+        else:
+            assert detail["status"] == "completed" and detail["quality"]["status"] == "model_support_gate_passed"
+            assert detail["quality"]["repair_rounds"] == 0 and checker.calls == 1
+            assert "Audit logs" in detail["report"] and report.status_code == 200
+            path = tmp_path / "jobs" / run_id / "workflow" / "workflow.json"
+            state = json.loads(path.read_text(encoding="utf-8"))
+            state["result"]["report_sha256"] = "0" * 64
+            atomic_text(path, json.dumps(state, ensure_ascii=False))
+            assert client.get(url + "/report.zip").status_code == 409
+        assert len(repairs) == 1
+
+
 def test_single_command_pipeline_and_completed_resume_do_not_repeat_models(workflow):
     root, research, calls = workflow
     checker, repairs = Checker(), []

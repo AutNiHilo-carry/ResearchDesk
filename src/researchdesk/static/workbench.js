@@ -112,6 +112,9 @@ function setMode() {
   byId("question").required = live;
   byId("source-fields").hidden = mode !== "local";
   byId("notes").required = mode === "local";
+  const checked = live && byId("checked-workflow").checked;
+  byId("final-body-limit").disabled = checked;
+  byId("repair-unknown-citations").disabled = checked;
   byId("mode-help").textContent = {
     recovery_demo: "使用固定资料和离线模型，自动中断进程后可手动恢复。",
     demo: "使用固定资料演示报告与证据，无外部 API 请求。",
@@ -387,7 +390,8 @@ function renderOutcome(run) {
   } else if (run.status === "budget_exhausted") {
     reason = "已达到模型调用上限。";
   } else if (run.status === "needs_review") {
-    reason = "引用修订尚未核实。草稿已保留，报告未发布。";
+    reason = run.quality ? "整篇引用未通过模型核查。报告保留为待复核稿。"
+      : "引用修订尚未核实。草稿已保留，报告未发布。";
   } else if (run.exit_code === 2) {
     reason = "启动时未通过配置或参数检查。";
   } else if (run.error_type === "CitationValidationError") {
@@ -470,6 +474,24 @@ function renderRun(run) {
   }
   renderOutcome(run);
   renderActivity(run);
+  const quality = run.quality;
+  const qualityResult = byId("quality-workflow-result");
+  qualityResult.hidden = !quality;
+  byId("report-heading").textContent = quality && run.status === "needs_review" ? "待复核稿" : "研究报告";
+  if (quality) {
+    const labels = {
+      model_support_gate_passed: "模型证据门槛通过，人工复核待完成",
+      needs_review: "模型证据门槛未通过，待人工复核",
+      verification_outcome_uncertain: "没有可复用的验证结果，待人工复核",
+      research_running: "正在研究",
+      repair_running: "正在核查引文并执行必要修订",
+      repair_completed: "正在核对验证结果",
+    };
+    qualityResult.textContent = labels[quality.status] || "整篇引用核查尚未完成";
+    if (Number.isInteger(quality.repair_rounds)) {
+      qualityResult.textContent += ` · 已修订 ${quality.repair_rounds} 轮`;
+    }
+  }
   renderReport(run);
   byId("locate-citation-issue").hidden = !document.querySelector(issueSelector);
   byId("run-loading").hidden = true;
@@ -592,6 +614,7 @@ for (const [status, label] of Object.entries(states)) {
 historyStatus.addEventListener("change", renderHistory);
 byId("compose").addEventListener("click", () => showRun(null));
 byId("mode").addEventListener("change", setMode);
+byId("checked-workflow").addEventListener("change", setMode);
 byId("recovery-point").addEventListener("change", setMode);
 byId("research-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -602,10 +625,12 @@ byId("research-form").addEventListener("submit", (event) => {
     if (data.recovery_point === "model_response") data.recovery_budget = Number(byId("recovery-budget").value);
   } else if (mode !== "demo") {
     const bodyLimit = byId("final-body-limit").value;
+    const checked = byId("checked-workflow").checked;
     data = { mode, question: byId("question").value, notes: mode === "local" ? byId("notes").value : "",
       max_model_calls: Number(byId("budget").value),
-      final_body_limit: bodyLimit === "" ? null : Number(bodyLimit),
-      repair_unknown_citations: byId("repair-unknown-citations").checked };
+      final_body_limit: checked || bodyLimit === "" ? null : Number(bodyLimit),
+      repair_unknown_citations: !checked && byId("repair-unknown-citations").checked,
+      checked_workflow: checked };
   }
   void changeRun("/api/runs", data);
 });

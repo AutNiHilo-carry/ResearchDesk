@@ -27,6 +27,7 @@ from .citation_repair import verify_repaired_publication
 from .final_body_gate import REPAIR_V2
 from .ledger import now
 from .inspect_run import safe_event
+from .policy import ToolLimits
 from .recovery_bundle import COMPARISON_METRICS, EVIDENCE_APPENDIX, RECOVERY_CASES, write_checksums
 from .run_metrics import run_metrics_snapshot
 from .storage import RecoveryError, RunLock, atomic_text
@@ -49,6 +50,7 @@ class ResearchRequest(BaseModel):
     max_model_calls: int = Field(default=6, ge=1, le=12)
     final_body_limit: int | None = Field(default=None, ge=1, le=100000)
     repair_unknown_citations: bool = False
+    checked_workflow: bool = False
 
     @model_validator(mode="after")
     def require_inputs(self):
@@ -58,6 +60,11 @@ class ResearchRequest(BaseModel):
             raise ValueError("Citation repair is only available for live research.")
         if self.final_body_limit is not None and self.mode not in LIVE_MODES:
             raise ValueError("Final body limits are only available for live research.")
+        if self.checked_workflow:
+            if self.mode not in LIVE_MODES:
+                raise ValueError("The checked workflow is only available for live research.")
+            if self.repair_unknown_citations or self.final_body_limit is not None:
+                raise ValueError("The checked workflow uses its own verification and repair policy.")
         if self.mode == "recovery_demo" and self.question:
             raise ValueError("The offline recovery demo uses a fixed question.")
         if self.recovery_point is not None and self.mode != "recovery_demo":
@@ -95,6 +102,21 @@ def child_run_path(parent, run_id):
     return target
 
 
+def checked_worker(job, request, action):
+    from .cli import load_dotenv
+    from .workflow import create_workflow, run_workflow
+
+    directory = job / "workflow"
+    load_dotenv()
+    if action == "start":
+        local = request["mode"] == "local"
+        create_workflow(directory, request["question"], [job / "notes.md"] if local else [],
+                        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"), local_only=local,
+                        maximum=request["max_model_calls"],
+                        tool_limits=ToolLimits(max_calls=10, max_provider_requests=0 if local else 4, max_retries=0))
+    return run_workflow(directory)["last_returncode"]
+
+
 def worker(root, run_id, action):
     from .cli import main as research
 
@@ -102,6 +124,14 @@ def worker(root, run_id, action):
     job = child_run_path(root / "jobs", run_id)
     with RunLock(job):
         request = read_json(job / "job.json")
+        if request.get("checked_workflow", False):
+            save_json(job / "attempt.json", {"status": "running"})
+            code = 1
+            try:
+                code = checked_worker(job, request, action)
+                return code
+            finally:
+                save_json(job / "attempt.json", {"status": "exited", "exit_code": code})
         research_root = root / "research"
         if request["mode"] == "recovery_demo":
             from .fault_worker import configure_workbench_demo
@@ -181,27 +211,71 @@ class Runs:
         metadata = read_json(manifest) if manifest.is_file() else {}
         attempt_file = job / "attempt.json"
         attempt = read_json(attempt_file) if attempt_file.is_file() else {}
+        checked = details.get("checked_workflow", False)
+        workflow_path = job / "workflow" / "workflow.json"
+        workflow = read_json(workflow_path) if checked and workflow_path.is_file() else {}
+        quality_status = workflow.get("status")
         if active:
             status = "running"
+        elif checked and quality_status == "model_support_gate_passed":
+            status = "completed"
+        elif checked and quality_status in {"needs_review", "verification_outcome_uncertain"}:
+            status = "needs_review"
+        elif checked and quality_status == "budget_exhausted":
+            status = "budget_exhausted"
         elif metadata.get("status") in {"completed", "budget_exhausted", "failed", "interrupted", "needs_review"}:
             status = metadata["status"]
+        elif checked and quality_status == "interrupted":
+            status = "interrupted"
         elif attempt.get("status") == "exited":
             status = "failed"
         else:
             status = "interrupted"
         recovery_demo = details["mode"] == "recovery_demo"
-        return dict(id=job.name, mode=details["mode"], question=details["question"],
+        record = dict(id=job.name, mode=details["mode"], question=details["question"],
                     created_at=details["created_at"], status=status,
                     can_stop=active and job.name in self.processes,
                     can_resume=(self.allow_live or recovery_demo) and status == "interrupted"
-                               and metadata.get("mode") == "live"
-                               and metadata.get("prepared") is True,
+                               and (bool(workflow) if checked else metadata.get("mode") == "live"
+                                    and metadata.get("prepared") is True),
                     stopped_by_workbench=attempt.get("status") == "stopped",
                     recovery_demo_boundary=(details.get("recovery_point") or "report") if recovery_demo else None,
                     recovery_demo_injected=recovery_demo and (job / "recovery-demo-fault.json").is_file(),
-                    error_type=metadata.get("error_type"),
+                    error_type=(workflow if checked else metadata).get("error_type"),
                     exit_code=attempt.get("exit_code"), resume_count=metadata.get("resume_count", 0),
-                    model_limit=(metadata.get("model_policy") or {}).get("max_calls"))
+                    model_limit=details["max_model_calls"] if checked else (metadata.get("model_policy") or {}).get("max_calls"))
+        if checked:
+            result = workflow.get("result") or {}
+            record["quality"] = dict(status=quality_status, phase=workflow.get("phase"),
+                                     repair_rounds=result.get("repair_rounds"), human_review="pending")
+        return record
+
+    def report_directory(self, job, record):
+        if "quality" not in record:
+            return child_run_path(self.research, job.name)
+        from .workflow import assemble, owned_run
+
+        directory = job / "workflow"
+        path = directory / "workflow.json"
+        if not path.is_file():
+            return directory
+        state = read_json(path)
+        if record["status"] in {"completed", "needs_review"} and state.get("phase") == "done":
+            try:
+                result = assemble(directory, state)
+                expected = "model_support_gate_passed" if record["status"] == "completed" else "needs_review"
+                if result != state.get("result") or result["status"] != expected:
+                    raise RecoveryError("Workflow quality result changed.")
+            except (KeyError, ValueError, OSError, sqlite3.Error) as error:
+                raise HTTPException(409, "The workflow quality result could not be verified.") from error
+        elif record["status"] == "completed":
+            raise HTTPException(409, "The workflow quality check is incomplete.")
+        for group, key in (("candidate", "candidate_run_id"), ("research", "source_run_id")):
+            if state.get(key):
+                run = owned_run(directory, group, state[key])
+                if (run / "application.sqlite3").is_file():
+                    return run
+        return directory
 
     def history(self):
         with self.lock:
@@ -234,6 +308,7 @@ class Runs:
                                         max_model_calls=(request.recovery_budget or 3) if recovery_demo else request.max_model_calls,
                                         final_body_limit=request.final_body_limit,
                                         repair_unknown_citations=request.repair_unknown_citations,
+                                        checked_workflow=request.checked_workflow,
                                         created_at=now()))
         self.launch(job, "start")
         return job
@@ -525,6 +600,7 @@ def build_run_summary(record, directory, citation_check, job):
         "metrics": metrics,
         "citation_check": citation_check,
         "recent_activity": activity,
+        **({"quality": record["quality"]} if "quality" in record else {}),
     }
 
 
@@ -705,10 +781,11 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
     def detail(run_id: str):
         job = runs.job(run_id)
         record = runs.overview(job)
-        directory = child_run_path(runs.research, run_id)
+        directory = runs.report_directory(job, record)
         metrics, activity = read_run_observability(directory)
         report, citations = None, {}
-        if record["status"] == "completed":
+        review_preview = (record["status"] == "needs_review" and record.get("quality", {}).get("phase") == "done")
+        if record["status"] == "completed" or review_preview:
             report, citations = read_completed_report(directory)
         return dict(**record, report=report, evidence=citations, citation_check=summarize_citations(report, citations),
                     activity=activity, metrics=metrics, recovery_demo_before=recovery_demo_before(record, job))
@@ -717,7 +794,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
     def export_run_summary(run_id: str):
         job = runs.job(run_id)
         record = runs.overview(job)
-        directory = child_run_path(runs.research, run_id)
+        directory = runs.report_directory(job, record)
         citation_check = None
         if record["status"] == "completed":
             try:
@@ -738,7 +815,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         record = runs.overview(job)
         if record["status"] != "completed":
             raise HTTPException(409, "The report is available after the run completes.")
-        directory = child_run_path(runs.research, run_id)
+        directory = runs.report_directory(job, record)
         report, citations = read_completed_report(directory)
         summary = build_run_summary(record, directory, summarize_citations(report, citations), job)
         archive = BytesIO()
