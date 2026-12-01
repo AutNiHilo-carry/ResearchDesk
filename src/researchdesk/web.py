@@ -47,6 +47,7 @@ class ResearchRequest(BaseModel):
     recovery_point: Literal["report", "receipt", "model_response", "evidence"] | None = None
     recovery_budget: Literal[1, 3] | None = None
     max_model_calls: int = Field(default=6, ge=1, le=12)
+    final_body_limit: int | None = Field(default=None, ge=1, le=100000)
     repair_unknown_citations: bool = False
 
     @model_validator(mode="after")
@@ -55,6 +56,8 @@ class ResearchRequest(BaseModel):
             raise ValueError("A research question is required.")
         if self.repair_unknown_citations and self.mode not in LIVE_MODES:
             raise ValueError("Citation repair is only available for live research.")
+        if self.final_body_limit is not None and self.mode not in LIVE_MODES:
+            raise ValueError("Final body limits are only available for live research.")
         if self.mode == "recovery_demo" and self.question:
             raise ValueError("The offline recovery demo uses a fixed question.")
         if self.recovery_point is not None and self.mode != "recovery_demo":
@@ -115,8 +118,13 @@ def worker(root, run_id, action):
                          "--tool-retries", "0"])
             if request["mode"] in {"local", "recovery_demo"}:
                 args.extend(["--local-only", "--document", str(job / "notes.md")])
+            if request.get("final_body_limit") is not None:
+                args.extend(["--final-body-limit", str(request["final_body_limit"])])
+            elif "final_body_limit" not in request and request.get("repair_unknown_citations", False):
+                # Jobs saved before the fields were split used a fixed limit.
+                args.extend(["--final-body-limit", "200"])
             if request.get("repair_unknown_citations", False):
-                args.extend(["--final-body-limit", "200", "--repair-unknown-citations"])
+                args.append("--repair-unknown-citations")
             args.extend(["--", request["question"]])
         save_json(job / "attempt.json", {"status": "running"})
         code = 1
@@ -224,6 +232,7 @@ class Runs:
         save_json(job / "job.json", dict(mode=request.mode, question=question,
                                         recovery_point=(request.recovery_point or "report") if recovery_demo else None,
                                         max_model_calls=(request.recovery_budget or 3) if recovery_demo else request.max_model_calls,
+                                        final_body_limit=request.final_body_limit,
                                         repair_unknown_citations=request.repair_unknown_citations,
                                         created_at=now()))
         self.launch(job, "start")

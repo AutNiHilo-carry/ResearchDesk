@@ -12,7 +12,7 @@ from .search_context import PREVIEW_HINT
 from .draft_inspection import HINT as DRAFT_HINT, FINAL_TURN_HINT, FINAL_TURN_VERSION
 from .storage import RecoveryError
 from .report_constraints import counting_instruction
-from .final_body_gate import bind_policy as bind_final_body,HINT as FINAL_BODY_HINT
+from .final_body_gate import bind_policy as bind_final_body, body_limit, CITATION_ONLY_HINT, HINT as FINAL_BODY_HINT
 
 PROMPT = """你是 ResearchDesk 的 Lead Research Agent。独立完成研究，不委派子 Agent。
 先用 write_todos 制定简短计划，再搜索、阅读和记录证据，最后直接输出 Markdown 报告。
@@ -95,7 +95,11 @@ def build_agent(ledger, limits=None, *, checkpointer=None, model_name=None, allo
     if runtime.inspection_policy is not None and 'inspect_report' in visible:
         prompt += '\n'+DRAFT_HINT+'\n'+counting_instruction(runtime.inspection_policy['max_chars'])
     if final_body_policy is not None:
-        prompt += '\n'+FINAL_BODY_HINT+'\n'+counting_instruction(final_body_policy['constraint_policy']['max_chars'])
+        limit = body_limit(final_body_policy)
+        if limit is None:
+            prompt += '\n' + CITATION_ONLY_HINT
+        else:
+            prompt += '\n' + FINAL_BODY_HINT + '\n' + counting_instruction(limit)
     prompt = bound_prompt(ledger, prompt, "generation")
     return create_deep_agent(
         model=model,

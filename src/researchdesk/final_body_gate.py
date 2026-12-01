@@ -9,12 +9,13 @@ from contextlib import closing
 from .draft_inspection import inspect
 from .report_constraints import policy, check_body
 from .storage import RecoveryError,atomic_text
-from .verification import digest,load_run
-from .citations import normalize_citation_delimiters,CitationSyntaxError
+from .verification import digest, evidence_context, load_run
+from .citations import CITATION, normalize_citation_delimiters, CitationSyntaxError
 
 HINT='最终正文发布前由应用检查长度和引用结构；超限会拒绝发布，不自动补轮。该检查不证明语义或业务要求满足。'
 REPAIR_V1 = 'unknown-id-v1'
 REPAIR_V2 = 'unknown-id-v2'
+CITATION_ONLY_HINT = '发布前会核查引用编号和证据完整性。引用编号应使用台账返回的完整编号。'
 
 
 class FinalBodyRejected(RecoveryError):
@@ -23,7 +24,11 @@ class FinalBodyRejected(RecoveryError):
 
 def policy_spec(max_chars, *, reuse_checked_draft=False, repair_unknown_citations=False,
                 repair_version=REPAIR_V2):
-    spec = dict(version='final-body-gate-v1', constraint_policy=policy(max_chars), hint_sha256=digest(HINT))
+    if max_chars is None and (not repair_unknown_citations or reuse_checked_draft or repair_version != REPAIR_V2):
+        raise ValueError('A citation-only publication policy requires citation repair v2.')
+    constraint = policy(max_chars) if max_chars is not None else None
+    hint = HINT if constraint is not None else CITATION_ONLY_HINT
+    spec = dict(version='final-body-gate-v1', constraint_policy=constraint, hint_sha256=digest(hint))
     if reuse_checked_draft:
         spec['overflow_policy'] = 'reuse-checked-draft-v1'
     if repair_unknown_citations:
@@ -33,11 +38,16 @@ def policy_spec(max_chars, *, reuse_checked_draft=False, repair_unknown_citation
     return spec
 
 
+def body_limit(spec):
+    constraint = spec['constraint_policy']
+    return None if constraint is None else constraint['max_chars']
+
+
 def manifest_policy(directory):
     path=directory/'run.json'
     spec=json.loads(path.read_text(encoding='utf-8')).get('final_body_policy') if path.is_file() else None
     if spec is not None:
-        try: valid=spec==policy_spec(spec['constraint_policy']['max_chars'],
+        try: valid=spec==policy_spec(body_limit(spec),
                                     reuse_checked_draft=spec.get('overflow_policy')=='reuse-checked-draft-v1',
                                     repair_unknown_citations='citation_repair' in spec,
                                     repair_version=spec.get('citation_repair', REPAIR_V2))
@@ -62,21 +72,29 @@ def bind_policy(ledger):
 
 
 def evaluate(report,evidence,sources,max_chars):
-    body=check_body(report,max_chars=max_chars)
+    body=check_body(report,max_chars=max_chars) if max_chars is not None else None
     structure='failed'
     try:
-        structure=inspect(report,evidence,sources,max_chars)['citation_structure']
+        if max_chars is None:
+            cited = set(CITATION.findall(normalize_citation_delimiters(report)))
+            if cited and all(evidence_context(eid, evidence, sources)['integrity'] == 'valid' for eid in cited):
+                structure = 'passed'
+        else:
+            structure=inspect(report,evidence,sources,max_chars)['citation_structure']
     except ValueError:
         pass  # Invalid/fenced/oversized input is rejected, never silently omitted.
-    return dict(version='final-body-check-v1',status='passed' if body['passed'] and structure=='passed' else 'failed',
+    result = dict(version='final-body-check-v1',status='passed' if (body is None or body['passed']) and structure=='passed' else 'failed',
                 body_constraints=body,citation_structure=structure,semantic_support='not_assessed',
                 business_requirements='not_assessed',publication='not_claimed',api_requests=0)
+    if body is None:
+        result['report_sha256'] = digest(report)
+    return result
 
 
 def enforce(ledger,report):
     spec=bind_policy(ledger)
     if spec is None: return
-    result=evaluate(report,ledger.evidence,ledger.sources,spec['constraint_policy']['max_chars'])
+    result=evaluate(report,ledger.evidence,ledger.sources,body_limit(spec))
     with ledger.store.lock:
         rows=ledger.store.conn.execute("SELECT result FROM dispatches WHERE tool='inspect_report' AND result IS NOT NULL ORDER BY rowid DESC").fetchall()
     attach_preflight(result,spec,rows)
@@ -87,8 +105,9 @@ def enforce(ledger,report):
 
 def attach_preflight(result,spec,rows):
     preflight=next((json.loads(r[0])['body_constraints'] for r in rows if 'body_constraints' in json.loads(r[0])),None)
+    report_sha256 = (result['body_constraints'] or {}).get('body_sha256') or result.get('report_sha256')
     result.update(policy=spec,last_preflight_body_sha256=preflight['body_sha256'] if preflight else None,
-                  matches_last_preflight=preflight['body_sha256']==result['body_constraints']['body_sha256'] if preflight else None)
+                  matches_last_preflight=preflight['body_sha256']==report_sha256 if preflight else None)
 
 
 def checked_fallback(candidate, evidence, sources, spec, rows):
@@ -151,7 +170,7 @@ def verify_completed(directory):
     if row is None or json.loads(row[0])!=spec: raise RecoveryError('Completed final body policy binding changed.')
     report,evidence,sources,metadata=load_run(directory)
     saved=json.loads((directory/'final-body-check.json').read_text(encoding='utf-8'))
-    expected=evaluate(report,evidence,sources,spec['constraint_policy']['max_chars'])
+    expected=evaluate(report,evidence,sources,body_limit(spec))
     attach_preflight(expected,spec,checks)
     if (expected['status']!='passed' or saved!=expected
             or not (directory/'report.md').read_text(encoding='utf-8').startswith(report+'\n\n## Evidence Ledger\n')):
@@ -208,7 +227,7 @@ def verify_rejection(directory):
     report=(directory/'draft.md').read_text(encoding='utf-8')
     try: report=normalize_citation_delimiters(report)
     except CitationSyntaxError: pass  # Malformed input is checked in its original form by enforce().
-    expected=evaluate(report,evidence,sources,spec['constraint_policy']['max_chars'])
+    expected=evaluate(report,evidence,sources,body_limit(spec))
     attach_preflight(expected,spec,checks)
     raw=(directory/'final-body-check.json').read_bytes()
     if expected['status']!='failed' or json.loads(raw)!=expected:

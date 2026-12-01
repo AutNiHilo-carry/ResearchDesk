@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 
 from .citations import CITATION, normalize_citation_delimiters
-from .final_body_gate import REPAIR_V1, REPAIR_V2, bind_policy, evaluate
+from .final_body_gate import REPAIR_V1, REPAIR_V2, bind_policy, body_limit, evaluate
 from .model_budget import BudgetCallbacks, ModelBudgetExceeded, budget_snapshot, model_budget_for
 from .report_constraints import check_body
 from .storage import RecoveryError, atomic_text
@@ -39,7 +39,8 @@ def repair_unknown_ids(ledger, report, model_name):
     version = (spec or {}).get("citation_repair")
     if version not in (REPAIR_V1, REPAIR_V2):
         return None
-    if not check_body(report, max_chars=spec["constraint_policy"]["max_chars"])["passed"]:
+    limit = body_limit(spec)
+    if limit is not None and not check_body(report, max_chars=limit)["passed"]:
         return None
     unknown = set(CITATION.findall(report)) - ledger.evidence.keys()
     if not unknown:
@@ -50,8 +51,7 @@ def repair_unknown_ids(ledger, report, model_name):
         return None
     # Check that ID substitution alone can satisfy the structural gate.
     probe = substitute(report, dict.fromkeys(unknown, next(iter(evidence))))
-    if evaluate(probe, ledger.evidence, ledger.sources,
-                spec["constraint_policy"]["max_chars"])["status"] != "passed":
+    if evaluate(probe, ledger.evidence, ledger.sources, limit)["status"] != "passed":
         return None
 
     payload = mapping_input(report, unknown, evidence)
@@ -129,8 +129,10 @@ def verification_input(original, candidate, replacements, evidence, sources):
         affected = set(before["citations"]) & replacements.keys()
         if affected:
             units.append(dict(after, citations=sorted({replacements[eid] for eid in affected})))
-    if not units:
-        raise RecoveryError("Citation repair produced no verifiable replacements.")
+    affected_lines = {number for number, line in enumerate(original.splitlines(), 1)
+                      if set(CITATION.findall(line)) & replacements.keys()}
+    if not affected_lines or affected_lines != {unit["line"] for unit in units}:
+        raise VerificationError("Citation repair cannot assess every affected line.")
     return prepare(units, evidence, sources)
 
 

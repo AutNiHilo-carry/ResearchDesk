@@ -76,9 +76,8 @@ def main(argv=None, *, model_name=None, run_id=None):
         try: final_body_spec(args.final_body_limit)
         except ValueError: parser.error('--final-body-limit must be 1..100000')
         if args.resume or args.demo: parser.error('Final body gate is only configured on new live runs.')
-    if args.repair_unknown_citations and (args.resume or args.demo or args.final_body_limit is None
-                                         or not args.max_model_calls):
-        parser.error('--repair-unknown-citations requires a new live run with --final-body-limit and a positive --max-model-calls')
+    if args.repair_unknown_citations and (args.resume or args.demo or not args.max_model_calls):
+        parser.error('--repair-unknown-citations requires a new live run with a positive --max-model-calls')
     if args.reuse_checked_draft_on_overflow and (args.resume or args.demo or args.final_body_limit is None
                                                 or args.draft_inspection_limit is None):
         parser.error('--reuse-checked-draft-on-overflow requires a new live run with both draft and final body limits')
@@ -168,7 +167,7 @@ def main(argv=None, *, model_name=None, run_id=None):
                     args.draft_inspection_limit, final_turn=args.draft_inspection_final_turn)
                 if metadata['allowed_tools'] is not None:
                     metadata['allowed_tools'].append('inspect_report')
-            if args.final_body_limit is not None:
+            if args.final_body_limit is not None or args.repair_unknown_citations:
                 metadata['final_body_policy'] = final_body_spec(
                     args.final_body_limit, reuse_checked_draft=args.reuse_checked_draft_on_overflow,
                     repair_unknown_citations=args.repair_unknown_citations)

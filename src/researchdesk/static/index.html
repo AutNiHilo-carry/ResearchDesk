@@ -65,9 +65,11 @@
             </div>
             <label for="budget">最多模型调用次数</label>
             <input id="budget" name="budget" type="number" min="1" max="12" value="6">
+            <label for="final-body-limit">正文字符上限（可选）</label>
+            <input id="final-body-limit" name="final-body-limit" type="number" min="1" max="100000" placeholder="留空不限">
             <label for="repair-unknown-citations">
               <input id="repair-unknown-citations" type="checkbox">
-              检查正文上限（200 字符），必要时用 2 次剩余模型额度修正并核对引文
+              修复无效引用并核对引文（必要时用 2 次剩余模型额度）
             </label>
           </div>
           <div class="form-actions">

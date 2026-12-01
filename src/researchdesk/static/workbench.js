@@ -601,8 +601,10 @@ byId("research-form").addEventListener("submit", (event) => {
     data.recovery_point = byId("recovery-point").value;
     if (data.recovery_point === "model_response") data.recovery_budget = Number(byId("recovery-budget").value);
   } else if (mode !== "demo") {
+    const bodyLimit = byId("final-body-limit").value;
     data = { mode, question: byId("question").value, notes: mode === "local" ? byId("notes").value : "",
       max_model_calls: Number(byId("budget").value),
+      final_body_limit: bodyLimit === "" ? null : Number(bodyLimit),
       repair_unknown_citations: byId("repair-unknown-citations").checked };
   }
   void changeRun("/api/runs", data);
