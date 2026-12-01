@@ -18,6 +18,7 @@ from .search_context import policy_spec as search_context_spec,verify_completed_
 from .draft_inspection import policy_spec as draft_inspection_spec, verify_completed_policy as verify_completed_inspection
 from .final_body_gate import (FinalBodyRejected, policy_spec as final_body_spec,
                               bind_policy as bind_final_body, verify_completed as verify_final_body)
+from .citation_repair import CitationRepairNeedsReview, repair_unknown_ids
 
 POLICY_OPTIONS = {"max_calls": "max_tool_calls", "max_provider_requests": "max_provider_requests",
                   "timeout_seconds": "tool_timeout", "max_retries": "tool_retries",
@@ -49,7 +50,7 @@ def main(argv=None, *, model_name=None, run_id=None):
                         help='Use the last budgeted model turn to write the report without tools')
     parser.add_argument('--final-body-limit',type=int,help='Opt-in final publication length and citation-structure gate')
     parser.add_argument('--repair-unknown-citations', action='store_true',
-                        help='Spend at most one remaining model call to replace unregistered final citation IDs')
+                        help='Use remaining model budget to replace and separately verify unregistered final citation IDs')
     parser.add_argument('--reuse-checked-draft-on-overflow', action='store_true',
                         help='Publish the latest valid inspected draft when the final candidate only exceeds its length limit')
     parser.add_argument('--search-context',choices=['full','preview'],help='search tool response presentation; default full')
@@ -209,7 +210,6 @@ def main(argv=None, *, model_name=None, run_id=None):
             try:
                 report_path = ledger.save_report(selected)
             except FinalBodyRejected:
-                from .citation_repair import repair_unknown_ids
                 repaired = repair_unknown_ids(ledger, selected, metadata['model'])
                 if repaired is None:
                     raise
@@ -229,11 +229,15 @@ def main(argv=None, *, model_name=None, run_id=None):
                             error_type=type(error).__name__, finished_at=now())
             if isinstance(error, ModelBudgetExceeded):
                 metadata["status"] = "budget_exhausted"
+            elif isinstance(error, CitationRepairNeedsReview):
+                metadata["status"] = "needs_review"
             if isinstance(error, (CitationValidationError, RecoveryError)):
                 metadata["validation_error"] = str(error)
             atomic_text(directory / "run.json", json.dumps(metadata, ensure_ascii=False, indent=2))
         if isinstance(error, (CitationValidationError, RecoveryError)):
             print(str(error), file=sys.stderr)
+        if isinstance(error, CitationRepairNeedsReview):
+            return 3
         print(f"Run failed ({type(error).__name__}). Artifacts: {directory}", file=sys.stderr)
         return 130 if isinstance(error, KeyboardInterrupt) else 4 if isinstance(error, ModelBudgetExceeded) else 1
     finally:

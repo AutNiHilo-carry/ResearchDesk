@@ -441,6 +441,26 @@ def test_atomic_state_update_retries_windows_reader_conflict(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_read_json_retries_transient_windows_replace_conflict(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    path.write_text('{"status":"completed"}', encoding="utf-8")
+    read_text = Path.read_text
+    calls = []
+
+    def locked_once(self, *args, **kwargs):
+        if self == path:
+            calls.append(self)
+            if len(calls) == 1:
+                error = PermissionError("File is being replaced")
+                error.winerror = 32
+                raise error
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked_once)
+    assert web.read_json(path) == {"status": "completed"}
+    assert calls == [path, path]
+
+
 def test_report_renderer():
     node = shutil.which("node")
     if not node:

@@ -13,18 +13,23 @@ from .verification import digest,load_run
 from .citations import normalize_citation_delimiters,CitationSyntaxError
 
 HINT='最终正文发布前由应用检查长度和引用结构；超限会拒绝发布，不自动补轮。该检查不证明语义或业务要求满足。'
+REPAIR_V1 = 'unknown-id-v1'
+REPAIR_V2 = 'unknown-id-v2'
 
 
 class FinalBodyRejected(RecoveryError):
     pass
 
 
-def policy_spec(max_chars, *, reuse_checked_draft=False, repair_unknown_citations=False):
+def policy_spec(max_chars, *, reuse_checked_draft=False, repair_unknown_citations=False,
+                repair_version=REPAIR_V2):
     spec = dict(version='final-body-gate-v1', constraint_policy=policy(max_chars), hint_sha256=digest(HINT))
     if reuse_checked_draft:
         spec['overflow_policy'] = 'reuse-checked-draft-v1'
     if repair_unknown_citations:
-        spec['citation_repair'] = 'unknown-id-v1'
+        if repair_version not in (REPAIR_V1, REPAIR_V2):
+            raise ValueError('Unknown citation repair policy.')
+        spec['citation_repair'] = repair_version
     return spec
 
 
@@ -34,7 +39,8 @@ def manifest_policy(directory):
     if spec is not None:
         try: valid=spec==policy_spec(spec['constraint_policy']['max_chars'],
                                     reuse_checked_draft=spec.get('overflow_policy')=='reuse-checked-draft-v1',
-                                    repair_unknown_citations=spec.get('citation_repair')=='unknown-id-v1')
+                                    repair_unknown_citations='citation_repair' in spec,
+                                    repair_version=spec.get('citation_repair', REPAIR_V2))
         except (TypeError,KeyError,ValueError): valid=False
         if not valid: raise RecoveryError('Invalid final body policy.')
     return spec
@@ -150,6 +156,9 @@ def verify_completed(directory):
     if (expected['status']!='passed' or saved!=expected
             or not (directory/'report.md').read_text(encoding='utf-8').startswith(report+'\n\n## Evidence Ledger\n')):
         raise RecoveryError('Completed final body or its receipt changed.')
+    if spec.get('citation_repair') == REPAIR_V2:
+        from .citation_repair import verify_repaired_publication
+        verify_repaired_publication(directory, report, evidence, sources)
     selection_path = directory/'overflow-selection.json'
     overflow_path = directory/'overflow-candidate.md'
     if metadata.get('overflow_selection') is not None or selection_path.exists() or overflow_path.exists():

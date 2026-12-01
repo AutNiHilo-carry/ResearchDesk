@@ -3,7 +3,7 @@ import { renderMarkdown } from "./report.mjs";
 const byId = (id) => document.getElementById(id);
 const states = {
   running: "运行中", completed: "已完成", interrupted: "已中断",
-  failed: "失败", budget_exhausted: "额度用尽",
+  failed: "失败", budget_exhausted: "额度用尽", needs_review: "待复核",
 };
 const historyDate = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "2-digit", day: "2-digit",
@@ -375,7 +375,7 @@ async function startRecoverySuite(resume = false) {
 
 function renderOutcome(run) {
   const panel = byId("run-outcome");
-  panel.hidden = !["failed", "interrupted", "budget_exhausted"].includes(run.status);
+  panel.hidden = !["failed", "interrupted", "budget_exhausted", "needs_review"].includes(run.status);
   if (panel.hidden) return;
   let reason;
   if (run.status === "interrupted") {
@@ -386,6 +386,8 @@ function renderOutcome(run) {
     reason += run.can_resume ? "可从已保存的状态继续。" : "当前无可用的网页恢复入口。";
   } else if (run.status === "budget_exhausted") {
     reason = "已达到模型调用上限。";
+  } else if (run.status === "needs_review") {
+    reason = "引用修订尚未核实。草稿已保留，报告未发布。";
   } else if (run.exit_code === 2) {
     reason = "启动时未通过配置或参数检查。";
   } else if (run.error_type === "CitationValidationError") {

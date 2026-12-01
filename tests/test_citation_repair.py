@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -7,17 +9,23 @@ from researchdesk import citation_repair, cli, recovery
 from researchdesk.final_body_gate import verify_completed
 from researchdesk.ledger import Ledger
 from researchdesk.model_budget import model_budget_for
+from researchdesk.storage import RecoveryError
+from researchdesk.verification import SYSTEM_PROMPT_V2, digest
 
 
 @pytest.mark.parametrize("scenario", [
-    "valid", "invalid_mapping", "no_budget", "resume", "interrupted_request", "default", "fenced", "workbench",
+    "valid", "invalid_mapping", "no_budget", "resume", "interrupted_request", "default", "fenced",
+    "workbench", "unrelated_evidence", "missing_judgment", "interrupted_verification",
 ])
 def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
     source_file = tmp_path / "source.md"
-    source_file.write_text("The system supports audit logs.", encoding="utf-8")
+    source = ("The library exports CSV." if scenario == "unrelated_evidence"
+              else "The system supports audit logs.")
+    source_file.write_text(source, encoding="utf-8")
     output = tmp_path / "runs"
     unknown = "E0000000000000000"
     requests = []
+    judgments = []
     monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-fixture")
     monkeypatch.setattr(cli, "load_dotenv", lambda: None)
 
@@ -47,6 +55,29 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(recovery, "run_graph", fake_graph)
     monkeypatch.setattr(citation_repair, "request_mapping", fake_mapping)
 
+    class FixtureJudge:
+        prompt_version = "report-quote-v2"
+        prompt_sha256 = digest(SYSTEM_PROMPT_V2)
+        usage = None
+
+        def __init__(self, _model, *, prompt_version):
+            assert prompt_version == "v2"
+
+        def __call__(self, payload):
+            judgments.append(payload)
+            if scenario == "interrupted_verification":
+                raise KeyboardInterrupt
+            if scenario == "missing_judgment":
+                return {"units": []}
+            unit, = payload["units"]
+            evidence, = payload["evidence"]
+            assert unit["citations"] == [evidence["evidence_id"]]
+            decision = "unsupported" if scenario == "unrelated_evidence" else "supported"
+            return {"units": [dict(unit_id=unit["unit_id"], factual=True, reason="fixture",
+                links=[dict(evidence_id=evidence["evidence_id"], verdict=decision, reason="fixture")])]}
+
+    monkeypatch.setattr(citation_repair, "ModelJudge", FixtureJudge)
+
     if scenario == "workbench":
         pytest.importorskip("fastapi")
         from fastapi.testclient import TestClient
@@ -60,13 +91,13 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
             assert client.post("/api/runs", json={"repair_unknown_citations": True}).status_code == 422
             start = client.post("/api/runs", json={
                 "mode": "local", "question": "Does it support logs?",
-                "notes": "The system supports audit logs.", "max_model_calls": 2,
+                "notes": "The system supports audit logs.", "max_model_calls": 3,
                 "repair_unknown_citations": True,
             })
             assert start.status_code == 202
             url = "/api/runs/" + start.json()["id"]
             run = client.get(url).json()
-            assert run["status"] == "completed" and len(requests) == 1
+            assert run["status"] == "completed" and len(requests) == len(judgments) == 1
             assert unknown not in run["report"]
             repair = {"request_state": "completed", "replacement_count": 1}
             assert run["metrics"]["citation_repair"] == repair
@@ -86,24 +117,47 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
 
         monkeypatch.setattr(Ledger, "save_report", interrupted_save)
 
-    limit = "1" if scenario == "no_budget" else "2"
+    limit = "2" if scenario == "no_budget" else "3"
     args = ["Does it support logs?", "--document", str(source_file), "--local-only",
             "--output", str(output), "--final-body-limit", "200", "--max-model-calls", limit]
     if scenario != "default":
         args.append("--repair-unknown-citations")
     code = cli.main(args)
     run, = output.iterdir()
-    if scenario in {"resume", "interrupted_request"}:
+    if scenario in {"resume", "interrupted_request", "interrupted_verification"}:
         assert code == 130
         assert not (run / "report.md").exists()
         code = cli.main(["--resume", run.name, "--output", str(output)])
 
     if scenario in {"valid", "resume"}:
-        assert code == 0 and len(requests) == 1
+        assert code == 0 and len(requests) == len(judgments) == 1
         report = (run / "report.md").read_text(encoding="utf-8")
         assert report.startswith("Audit logs are supported.[E")
         assert unknown not in report
         verify_completed(run)
+        if scenario == "valid":
+            candidate = run / "citation-repair-candidate.md"
+            original = candidate.read_bytes()
+            candidate.write_text("Changed.", encoding="utf-8")
+            with pytest.raises(RecoveryError, match="archived input or replacements"):
+                verify_completed(run)
+            candidate.write_bytes(original)
+            with closing(sqlite3.connect(run / "application.sqlite3")) as connection, connection:
+                connection.execute("DELETE FROM model_call_reservations WHERE call_id=?",
+                                   (citation_repair.VERIFY_ID,))
+            with pytest.raises(RecoveryError, match="completed model reservations"):
+                verify_completed(run)
+    elif scenario in {"unrelated_evidence", "missing_judgment", "interrupted_verification", "no_budget"}:
+        assert code == 3 and not (run / "report.md").exists()
+        assert json.loads((run / "run.json").read_text(encoding="utf-8"))["status"] == "needs_review"
+        if scenario == "no_budget":
+            assert not requests and not judgments
+        else:
+            assert len(requests) == len(judgments) == 1
+            candidate = (run / "citation-repair-candidate.md").read_text(encoding="utf-8")
+            assert candidate.startswith("Audit logs are supported.") and unknown not in candidate
+            if scenario == "unrelated_evidence":
+                assert judgments[0]["evidence"][0]["snippet"] == "The library exports CSV."
     else:
         assert code == 1 and not (run / "report.md").exists()
         assert unknown in (run / "draft.md").read_text(encoding="utf-8")

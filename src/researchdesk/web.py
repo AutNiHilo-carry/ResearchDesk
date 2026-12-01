@@ -11,7 +11,7 @@ import subprocess
 import sys
 from textwrap import indent
 from threading import Event, RLock, Thread
-from time import monotonic
+from time import monotonic, sleep
 from typing import Literal
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -23,6 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .citations import CITATION
+from .citation_repair import verify_repaired_publication
+from .final_body_gate import REPAIR_V2
 from .ledger import now
 from .inspect_run import safe_event
 from .recovery_bundle import COMPARISON_METRICS, EVIDENCE_APPENDIX, RECOVERY_CASES, write_checksums
@@ -67,7 +69,16 @@ class ResearchRequest(BaseModel):
 
 
 def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    # Windows can briefly deny opens while the worker replaces its state file.
+    for delay in (0.01, 0.02, 0.04, 0.08, 0):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except PermissionError as error:
+            winerror = getattr(error, "winerror", None)
+            sharing_conflict = winerror in {5, 32, 33} or (winerror is None and os.name == "nt")
+            if not delay or not sharing_conflict:
+                raise
+            sleep(delay)
 
 
 def save_json(path, value):
@@ -164,7 +175,7 @@ class Runs:
         attempt = read_json(attempt_file) if attempt_file.is_file() else {}
         if active:
             status = "running"
-        elif metadata.get("status") in {"completed", "budget_exhausted", "failed", "interrupted"}:
+        elif metadata.get("status") in {"completed", "budget_exhausted", "failed", "interrupted", "needs_review"}:
             status = metadata["status"]
         elif attempt.get("status") == "exited":
             status = "failed"
@@ -412,7 +423,9 @@ class Runs:
 def read_completed_report(directory):
     citations = {}
     try:
-        report, evidence, sources, _ = load_run(directory)
+        report, evidence, sources, metadata = load_run(directory)
+        if (metadata.get("final_body_policy") or {}).get("citation_repair") == REPAIR_V2:
+            verify_repaired_publication(directory, report, evidence, sources)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise HTTPException(409, "The completed report could not be verified.") from error
     for eid, item in evidence.items():
