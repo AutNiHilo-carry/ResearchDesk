@@ -249,6 +249,11 @@ class Runs:
             result = workflow.get("result") or {}
             record["quality"] = dict(status=quality_status, phase=workflow.get("phase"),
                                      repair_rounds=result.get("repair_rounds"), human_review="pending")
+            receipt_path = job / "human-review.json"
+            if workflow.get("phase") == "done" and receipt_path.is_file():
+                receipt = read_json(receipt_path)
+                if receipt["report_sha256"] == result.get("selected_body_sha256"):
+                    record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
         return record
 
     def report_directory(self, job, record):
@@ -614,9 +619,7 @@ def write_report_members(archive, prefix, report, evidence):
     write_json_member(archive, prefix + "evidence.json", evidence)
 
 
-def write_independent_review(archive, directory):
-    from .review import blank_review, fingerprint, reading_guide
-
+def independent_review_packet(directory):
     report, evidence, sources, metadata = load_run(directory)
     units = split_units(report)
     references = dict.fromkeys(eid for unit in units for eid in unit["citations"])
@@ -637,10 +640,23 @@ def write_independent_review(archive, directory):
                     dict(id="scope", description="报告是否保留必要的适用条件和证据不足之处？"),
                 ])
     packet = dict(schema_version=1, report_sha256=digest(report), tasks=[task])
+    return packet, dict(task, evidence=evidence, sources=sources)
+
+
+def write_independent_review(archive, directory):
+    from .review import blank_review, fingerprint, reading_guide
+
+    packet, _ = independent_review_packet(directory)
     packet_hash = fingerprint(packet)
     write_json_member(archive, "packet.json", dict(sha256=packet_hash, content=packet))
     write_json_member(archive, "review.json", blank_review(packet, packet_hash))
     archive.writestr("reading.md", reading_guide(packet))
+
+
+def require_reviewable(record):
+    if (record.get("quality", {}).get("phase") != "done"
+            or record["status"] not in {"completed", "needs_review"}):
+        raise HTTPException(409, "The checked report is not ready for independent review.")
 
 
 def zip_download(archive, filename):
@@ -858,9 +874,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
     def export_independent_review(run_id: str):
         job = runs.job(run_id)
         record = runs.overview(job)
-        if (record.get("quality", {}).get("phase") != "done"
-                or record["status"] not in {"completed", "needs_review"}):
-            raise HTTPException(409, "The checked report is not ready for independent review.")
+        require_reviewable(record)
         directory = runs.report_directory(job, record)
         archive = BytesIO()
         try:
@@ -869,6 +883,39 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             raise HTTPException(409, "The review packet could not be verified.") from error
         return zip_download(archive, f"researchdesk-{run_id}-review.zip")
+
+    @app.post("/api/runs/{run_id}/review")
+    def submit_independent_review(run_id: str, submission: dict):
+        from .review import assess_submission, fingerprint, validate_submission
+
+        job = runs.job(run_id)
+        with runs.lock:
+            record = runs.overview(job)
+            require_reviewable(record)
+            directory = runs.report_directory(job, record)
+            try:
+                packet, reference = independent_review_packet(directory)
+                packet_hash = fingerprint(packet)
+            except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+                raise HTTPException(409, "The review packet could not be verified.") from error
+            try:
+                review = validate_submission(submission, packet_hash, [reference["task_id"]])
+                grade, assessment = assess_submission(review.tasks[0], reference)
+            except ValueError as error:
+                raise HTTPException(422, "The review does not match the report or lacks complete judgments.") from error
+            metrics = assessment["metrics"]
+            receipt = dict(schema_version=1, packet_sha256=packet_hash, report_sha256=packet["report_sha256"],
+                source="self_declared_human_review", submission=review.model_dump(),
+                outcome=dict(business_passed=grade["rubric_passed"],
+                             citation_precision=metrics["citation_precision"],
+                             evidence_coverage=metrics["evidence_coverage"]))
+            path = job / "human-review.json"
+            with RunLock(job):
+                if not path.is_file():
+                    save_json(path, receipt)
+                elif read_json(path) != receipt:
+                    raise HTTPException(409, "A different human review is already recorded for this run.")
+            return runs.overview(job)
 
     @app.post("/api/runs/{run_id}/resume", status_code=202)
     def resume(run_id: str):

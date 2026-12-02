@@ -161,9 +161,8 @@ class HumanReview(BaseModel):
     tasks: list[ReviewedTask]
 
 
-def read_submission(review_path, packet_hash, tasks):
-    raw_review = review_path.read_text(encoding="utf-8")
-    review = HumanReview.model_validate(json.loads(raw_review))
+def validate_submission(data, packet_hash, tasks):
+    review = HumanReview.model_validate(data)
     if review.schema_version != 1 or review.packet_sha256 != packet_hash or not review.reviewer.strip():
         raise VerificationError("Review identity or packet binding is invalid.")
     stamp = datetime.fromisoformat(review.reviewed_at.replace("Z", "+00:00"))
@@ -177,7 +176,12 @@ def read_submission(review_path, packet_hash, tasks):
                    + [row.reason for row in task.criteria])
         if any(not reason.strip() for reason in reasons):
             raise VerificationError("Human review reasons must not be blank.")
-    return review, raw_review
+    return review
+
+
+def read_submission(review_path, packet_hash, tasks):
+    raw_review = review_path.read_text(encoding="utf-8")
+    return validate_submission(json.loads(raw_review), packet_hash, tasks), raw_review
 
 
 def assess_submission(task, reference):

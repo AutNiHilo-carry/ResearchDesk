@@ -114,6 +114,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
     monkeypatch.setattr(web.Runs, "launch", lambda self, job, action: web.worker(self.root, job.name, action))
     with TestClient(web.create_app(tmp_path, allow_live=True), base_url="http://127.0.0.1") as client:
         assert 'id="checked-workflow"' in client.get("/").text
+        assert 'id="upload-independent-review"' in client.get("/").text
         assert client.post("/api/runs", json={"checked_workflow": True}).status_code == 422
         body = {"mode": "local", "question": "Does it support audit logs?", "notes": "Audit logs are supported.",
                 "checked_workflow": True, "max_model_calls": 4}
@@ -125,6 +126,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         if scenario == "interrupted":
             assert started.json()["can_resume"]
             assert client.get(url + "/review.zip").status_code == 409
+            assert client.post(url + "/review", json={}).status_code == 409
             resumed = client.post(url + "/resume")
             assert resumed.status_code == 202 and resumed.json()["id"] == run_id
             assert len(runs) == 2 and runs[0] == runs[1]
@@ -155,6 +157,30 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             reading = review.read("reading.md").decode()
             assert body["notes"] in reading and str(tmp_path) not in reading
             assert b"model_support_gate_passed" not in review.read("packet.json")
+            submission = json.loads(review.read("review.json"))
+        assert client.post(url + "/review", json=submission).status_code == 422
+        submission.update(reviewer="Fixture reviewer", reviewed_at="2026-12-02T12:00:00+08:00")
+        form_task, = submission["tasks"]
+        for unit in form_task["units"]:
+            unit.update(factual=True, reason="The report makes a factual claim.")
+            for link in unit["links"]:
+                link.update(verdict="supported", reason="The cited notes support the claim.")
+        for criterion in form_task["criteria"]:
+            criterion.update(passed=True, report_quote=task["units"][0]["text"], reason="Fixture approval.")
+        assert client.post(url + "/review", json=dict(submission, packet_sha256="0" * 64)).status_code == 422
+        original_state = (root / "workflow.json").read_bytes()
+        accepted = client.post(url + "/review", json=submission)
+        assert accepted.status_code == 200
+        assert accepted.json()["status"] == detail["status"]
+        quality = accepted.json()["quality"]
+        assert quality["status"] == detail["quality"]["status"] and quality["human_review"] == "recorded"
+        assert quality["human_review_result"] == {
+            "business_passed": True, "citation_precision": 1.0, "evidence_coverage": 1.0,
+        }
+        assert (root / "workflow.json").read_bytes() == original_state
+        assert client.get(url + "/run-summary.json").json()["quality"] == quality
+        assert client.post(url + "/review", json=submission).json()["quality"] == quality
+        assert client.post(url + "/review", json=dict(submission, reviewer="Different")).status_code == 409
         report = client.get(url + "/report.zip")
         if scenario == "unsupported":
             assert detail["status"] == detail["quality"]["status"] == "needs_review"

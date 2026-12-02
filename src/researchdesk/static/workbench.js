@@ -85,6 +85,9 @@ function syncRunActions() {
   const reviewable = latest?.quality?.phase === "done" && latest.report &&
     ["completed", "needs_review"].includes(latest.status);
   syncDownload("download-independent-review", reviewable ? runPath + "/review.zip" : null);
+  const uploadReview = byId("upload-independent-review");
+  uploadReview.hidden = !reviewable || latest.quality.human_review === "recorded";
+  uploadReview.disabled = !connected || submitting;
   const selectedBatch = byId("comparison-batch").value;
   const downloadableBatch = selectedBatch
     ? (loadedComparisonBatch === selectedBatch ? selectedBatch : null)
@@ -483,8 +486,8 @@ function renderRun(run) {
   byId("report-heading").textContent = quality && run.status === "needs_review" ? "待复核稿" : "研究报告";
   if (quality) {
     const labels = {
-      model_support_gate_passed: "模型证据门槛通过，人工复核待完成",
-      needs_review: "模型证据门槛未通过，待人工复核",
+      model_support_gate_passed: "模型证据门槛通过",
+      needs_review: "模型证据门槛未通过",
       verification_outcome_uncertain: "没有可复用的验证结果，待人工复核",
       research_running: "正在研究",
       repair_running: "正在核查引文并执行必要修订",
@@ -493,6 +496,13 @@ function renderRun(run) {
     qualityResult.textContent = labels[quality.status] || "整篇引用核查尚未完成";
     if (Number.isInteger(quality.repair_rounds)) {
       qualityResult.textContent += ` · 已修订 ${quality.repair_rounds} 轮`;
+    }
+    if (quality.human_review_result) {
+      qualityResult.textContent += quality.human_review_result.business_passed
+        ? " · 已记录人工复核，业务要求通过"
+        : " · 已记录人工复核，业务要求未全通过";
+    } else if (quality.phase === "done") {
+      qualityResult.textContent += " · 人工复核待记录";
     }
   }
   renderReport(run);
@@ -639,6 +649,19 @@ byId("research-form").addEventListener("submit", (event) => {
 });
 byId("stop").addEventListener("click", () => latest && changeRun(`/api/runs/${latest.id}/stop`));
 byId("resume").addEventListener("click", () => latest && changeRun(`/api/runs/${latest.id}/resume`));
+byId("upload-independent-review").addEventListener("click", () => byId("independent-review-file").click());
+byId("independent-review-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  const id = latest?.id;
+  event.target.value = "";
+  if (!file || !id) return;
+  try {
+    const submission = JSON.parse(await file.text());
+    if (latest?.id === id) await changeRun(`/api/runs/${id}/review`, submission);
+  } catch {
+    if (latest?.id === id) showError(new Error("无法读取复核表，请选择填写好的 review.json。"));
+  }
+});
 window.addEventListener("hashchange", () => showRun(location.hash.slice(1) || null, false));
 showPendingRun();
 setMode();
