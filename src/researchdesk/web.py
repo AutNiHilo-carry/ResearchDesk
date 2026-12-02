@@ -31,7 +31,7 @@ from .policy import ToolLimits
 from .recovery_bundle import COMPARISON_METRICS, EVIDENCE_APPENDIX, RECOVERY_CASES, write_checksums
 from .run_metrics import run_metrics_snapshot
 from .storage import RecoveryError, RunLock, atomic_text
-from .verification import evidence_context, load_run
+from .verification import digest, evidence_context, load_run, split_units
 
 ID = re.compile(r"[0-9a-f]{32}")
 STATIC = Path(__file__).with_name("static")
@@ -614,6 +614,35 @@ def write_report_members(archive, prefix, report, evidence):
     write_json_member(archive, prefix + "evidence.json", evidence)
 
 
+def write_independent_review(archive, directory):
+    from .review import blank_review, fingerprint, reading_guide
+
+    report, evidence, sources, metadata = load_run(directory)
+    units = split_units(report)
+    references = dict.fromkeys(eid for unit in units for eid in unit["citations"])
+    cited, cited_sources = {}, {}
+    for eid in references:
+        if evidence_context(eid, evidence, sources)["integrity"] != "valid":
+            raise RecoveryError("Review contains an invalid citation.")
+        entry = evidence[eid]
+        source_id = entry["source_id"]
+        source = sources[source_id]
+        cited[eid] = dict(source_id=source_id, snippet=entry["snippet"])
+        location = Path(source["location"]).name if source["kind"] == "local" else source["location"]
+        cited_sources[source_id] = dict(location=location, content=source["content"])
+
+    task = dict(task_id="workbench_report", generation_status="completed", question=metadata["question"],
+                report=report, units=units, evidence=cited, sources=cited_sources, criteria=[
+                    dict(id="answer", description="报告是否答全问题并给出明确判断？"),
+                    dict(id="scope", description="报告是否保留必要的适用条件和证据不足之处？"),
+                ])
+    packet = dict(schema_version=1, report_sha256=digest(report), tasks=[task])
+    packet_hash = fingerprint(packet)
+    write_json_member(archive, "packet.json", dict(sha256=packet_hash, content=packet))
+    write_json_member(archive, "review.json", blank_review(packet, packet_hash))
+    archive.writestr("reading.md", reading_guide(packet))
+
+
 def zip_download(archive, filename):
     return Response(archive.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="{filename}"',
@@ -824,6 +853,22 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
             write_report_members(bundle, "", report, citations)
             write_json_member(bundle, "run-summary.json", summary)
         return zip_download(archive, f"researchdesk-{run_id}.zip")
+
+    @app.get("/api/runs/{run_id}/review.zip", response_class=Response)
+    def export_independent_review(run_id: str):
+        job = runs.job(run_id)
+        record = runs.overview(job)
+        if (record.get("quality", {}).get("phase") != "done"
+                or record["status"] not in {"completed", "needs_review"}):
+            raise HTTPException(409, "The checked report is not ready for independent review.")
+        directory = runs.report_directory(job, record)
+        archive = BytesIO()
+        try:
+            with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
+                write_independent_review(bundle, directory)
+        except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+            raise HTTPException(409, "The review packet could not be verified.") from error
+        return zip_download(archive, f"researchdesk-{run_id}-review.zip")
 
     @app.post("/api/runs/{run_id}/resume", status_code=202)
     def resume(run_id: str):

@@ -1,7 +1,9 @@
 import json
 from dataclasses import asdict
+from io import BytesIO
 from pathlib import Path
 import sys
+from zipfile import ZipFile
 import pytest
 from langchain_core.messages import AIMessage
 from researchdesk.context_policy import prepare_input
@@ -87,6 +89,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from researchdesk import cli, recovery, web
+    from researchdesk.review import blank_review, fingerprint
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "scripted")
     monkeypatch.setenv("DEEPSEEK_MODEL", "fixture")
@@ -121,6 +124,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         url = "/api/runs/" + run_id
         if scenario == "interrupted":
             assert started.json()["can_resume"]
+            assert client.get(url + "/review.zip").status_code == 409
             resumed = client.post(url + "/resume")
             assert resumed.status_code == 202 and resumed.json()["id"] == run_id
             assert len(runs) == 2 and runs[0] == runs[1]
@@ -135,6 +139,22 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             manifest = json.loads((root / category / workflow_state[field] / "run.json").read_text(encoding="utf-8"))
             assert manifest["model_settings"]["thinking"] == "disabled"
         assert client.get(url + "/run-summary.json").json()["quality"] == detail["quality"]
+        exported = client.get(url + "/review.zip")
+        assert exported.status_code == 200 and exported.headers["cache-control"] == "no-store"
+        with ZipFile(BytesIO(exported.content)) as review:
+            assert set(review.namelist()) == {"packet.json", "review.json", "reading.md"}
+            packet = json.loads(review.read("packet.json"))
+            content = packet["content"]
+            assert packet["sha256"] == fingerprint(content)
+            assert json.loads(review.read("review.json")) == blank_review(content, packet["sha256"])
+            task, = content["tasks"]
+            assert task["report"] == detail["report"] and content["report_sha256"] == digest(detail["report"])
+            assert task["question"] == body["question"]
+            source, = task["sources"].values()
+            assert source["location"] == "01-notes.md" and source["content"] == body["notes"]
+            reading = review.read("reading.md").decode()
+            assert body["notes"] in reading and str(tmp_path) not in reading
+            assert b"model_support_gate_passed" not in review.read("packet.json")
         report = client.get(url + "/report.zip")
         if scenario == "unsupported":
             assert detail["status"] == detail["quality"]["status"] == "needs_review"
@@ -149,6 +169,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             state["result"]["report_sha256"] = "0" * 64
             atomic_text(path, json.dumps(state, ensure_ascii=False))
             assert client.get(url + "/report.zip").status_code == 409
+            assert client.get(url + "/review.zip").status_code == 409
         assert len(repairs) == 1
 
 

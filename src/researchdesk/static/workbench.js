@@ -82,6 +82,9 @@ function syncRunActions() {
   const runPath = latest ? "/api/runs/" + encodeURIComponent(latest.id) : null;
   syncDownload("download-summary", runPath && runPath + "/run-summary.json");
   syncDownload("download-report", latest?.status === "completed" && latest.report ? runPath + "/report.zip" : null);
+  const reviewable = latest?.quality?.phase === "done" && latest.report &&
+    ["completed", "needs_review"].includes(latest.status);
+  syncDownload("download-independent-review", reviewable ? runPath + "/review.zip" : null);
   const selectedBatch = byId("comparison-batch").value;
   const downloadableBatch = selectedBatch
     ? (loadedComparisonBatch === selectedBatch ? selectedBatch : null)
