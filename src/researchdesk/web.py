@@ -113,6 +113,7 @@ def checked_worker(job, request, action):
         create_workflow(directory, request["question"], [job / "notes.md"] if local else [],
                         model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"), local_only=local,
                         maximum=request["max_model_calls"],
+                        disable_generation_thinking=True,
                         tool_limits=ToolLimits(max_calls=10, max_provider_requests=0 if local else 4, max_retries=0))
     return run_workflow(directory)["last_returncode"]
 

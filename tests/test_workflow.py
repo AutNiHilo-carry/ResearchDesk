@@ -128,6 +128,12 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         assert result.status_code == 200
         detail = result.json()
         assert detail["model_limit"] == 4 and detail["quality"]["human_review"] == "pending"
+        root = tmp_path / "jobs" / run_id / "workflow"
+        workflow_state = json.loads((root / "workflow.json").read_text(encoding="utf-8"))
+        assert workflow_state["plan"]["disable_generation_thinking"] is True
+        for category, field in (("research", "source_run_id"), ("candidate", "candidate_run_id")):
+            manifest = json.loads((root / category / workflow_state[field] / "run.json").read_text(encoding="utf-8"))
+            assert manifest["model_settings"]["thinking"] == "disabled"
         assert client.get(url + "/run-summary.json").json()["quality"] == detail["quality"]
         report = client.get(url + "/report.zip")
         if scenario == "unsupported":

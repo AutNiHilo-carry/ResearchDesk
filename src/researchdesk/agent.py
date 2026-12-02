@@ -35,11 +35,36 @@ def single_lead_model(request, handler):
     return handler(request.override(tools=[t for t in request.tools if t.name in VISIBLE_TOOLS]))
 
 
+def generation_options(ledger):
+    path = ledger.directory / "run.json"
+    metadata = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    thinking = metadata.get("model_settings", {}).get("thinking")
+    if thinking not in (None, "disabled"):
+        raise RecoveryError("Unsupported generation thinking setting.")
+    with ledger.store.transaction() as connection:
+        record = connection.execute(
+            "SELECT payload FROM records WHERE kind='generation_settings' AND id='thinking'"
+        ).fetchone()
+        if record is not None:
+            if json.loads(record[0]) != thinking:
+                raise RecoveryError("Generation thinking setting differs from the saved run.")
+        elif thinking is not None:
+            budget = budget_snapshot(connection)
+            if ((budget is not None and budget["reserved"]) or
+                    any(json.loads(row[0]).get("event") == "model_started"
+                        for row in connection.execute("SELECT payload FROM events"))):
+                raise RecoveryError("Generation thinking cannot be changed after model calls.")
+            connection.execute("INSERT INTO records VALUES ('generation_settings','thinking',?)",
+                               (json.dumps(thinking),))
+    return {"extra_body": {"thinking": {"type": thinking}}} if thinking is not None else {}
+
+
 def build_agent(ledger, limits=None, *, checkpointer=None, model_name=None, allowed_tools=None):
     final_body_policy=bind_final_body(ledger)
     model_budget = model_budget_for(ledger)
     model = ChatDeepSeek(model=model_name or os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
-                         temperature=0, timeout=60, max_retries=0, max_tokens=4096)
+                         temperature=0, timeout=60, max_retries=0, max_tokens=4096,
+                         **generation_options(ledger))
     model.callbacks = [*(model.callbacks or []), BudgetCallbacks(ledger, model_budget)]
     runtime = ResearchTools(ledger, os.getenv("TAVILY_API_KEY", ""), limits=limits,
                             allowed_tools=allowed_tools)

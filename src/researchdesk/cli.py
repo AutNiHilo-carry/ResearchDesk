@@ -44,6 +44,8 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--document", action="append", default=[], type=Path)
     parser.add_argument("--local-only", action="store_true", help="allow only imported documents and evidence tools")
     parser.add_argument("--context-mode", choices=["full", "catalog"], help="imported source presentation (default: full)")
+    parser.add_argument("--disable-generation-thinking", action="store_true",
+                        help="Disable thinking in the generation model for this live run")
     parser.add_argument("--report-policy", choices=["v1", "v2"], help="writing contract (default: unchanged v1)")
     parser.add_argument('--draft-inspection-limit',type=int,help='Opt-in inspect_report feedback limit; no semantic acceptance')
     parser.add_argument('--draft-inspection-final-turn', action='store_true',
@@ -62,6 +64,8 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--tool-retries", type=int)
     parser.add_argument("--tool-deadline", type=float)
     args = parser.parse_args(argv)
+    if args.disable_generation_thinking and (args.demo or args.resume):
+        parser.error("--disable-generation-thinking only applies to new live runs")
     if args.max_model_calls is not None and not 0 <= args.max_model_calls <= 1000:
         parser.error("--max-model-calls must be 0..1000")
     if args.draft_inspection_final_turn and (args.resume or args.demo or args.draft_inspection_limit is None
@@ -157,6 +161,8 @@ def main(argv=None, *, model_name=None, run_id=None):
                             tool_scope="local_documents_only" if args.local_only else "default",
                             model_settings=dict(temperature=0, timeout=60, max_retries=0, max_tokens=4096),
                             tool_policy=asdict(limits), resume_count=0)
+            if args.disable_generation_thinking:
+                metadata["model_settings"]["thinking"] = "disabled"
             metadata["model_policy"] = (dict(version=MODEL_POLICY_VERSION, max_calls=args.max_model_calls)
                                         if args.max_model_calls is not None else None)
             if not args.demo:
@@ -204,6 +210,8 @@ def main(argv=None, *, model_name=None, run_id=None):
             content = message.content
             if isinstance(content, list):
                 content = "\n".join(block.get("text", "") for block in content if isinstance(block, dict))
+            if metadata["response"]["finish_reason"] == "length" and not content.strip():
+                raise RecoveryError("The model exhausted its output budget before generating a report body.")
             from .final_body_gate import select_body
             selected, selection = select_body(ledger, content)
             try:

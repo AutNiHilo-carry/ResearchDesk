@@ -37,7 +37,9 @@ def owned_run(directory, category, run_id):
     return result
 
 
-def create_workflow(directory, question, documents, *, model, local_only=False, context_mode="full", maximum=12, report_policy="v1", tool_limits=None, search_context='full'):
+def create_workflow(directory, question, documents, *, model, local_only=False, context_mode="full",
+                    maximum=12, report_policy="v1", tool_limits=None, search_context="full",
+                    disable_generation_thinking=False):
     policy_spec(report_policy)
     search_policy = search_context_spec(search_context)
     if local_only and search_context != 'full':
@@ -72,6 +74,8 @@ def create_workflow(directory, question, documents, *, model, local_only=False, 
         plan=dict(question=question, documents=frozen, model=model, local_only=local_only,
                   context_mode=context_mode, max_model_calls=maximum, report_policy_version=report_policy,
                   tool_policy=asdict(limits),search_context_policy=search_policy))
+    if disable_generation_thinking:
+        state["plan"]["disable_generation_thinking"] = True
     atomic_text(directory / "workflow.json", json.dumps(state, ensure_ascii=False, indent=2))
     return state
 
@@ -105,6 +109,9 @@ def validate_manifest(manifest, plan):
     expected_policy = dict(version=MODEL_POLICY_VERSION, max_calls=plan["max_model_calls"])
     if manifest.get("question") != plan["question"] or manifest.get("model") != plan["model"] or manifest.get("model_policy") != expected_policy:
         raise RecoveryError("Workflow question, model or quota changed.")
+    expected_thinking = "disabled" if plan.get("disable_generation_thinking") else None
+    if manifest.get("model_settings", {}).get("thinking") != expected_thinking:
+        raise RecoveryError("Workflow generation thinking setting changed.")
     if (manifest.get("context_policy", {}).get("strategy") != plan["context_mode"]
             or manifest.get("allowed_tools") != (["read_source", "record_evidence"] if plan["local_only"] else None)):
         raise RecoveryError("Workflow context strategy or tool scope changed.")
@@ -290,6 +297,8 @@ def run_workflow(directory, *, research_runner=research_main, repair_runner=repa
                             for field, option in POLICY_OPTIONS.items():
                                 args.extend(["--"+option.replace("_", "-"), str(plan["tool_policy"][field])])
                         args.extend(["--report-policy", plan.get("report_policy_version", "v1")])
+                        if plan.get("disable_generation_thinking"):
+                            args.append("--disable-generation-thinking")
                         if 'search_context_policy' in plan and not plan['local_only']:
                             validate_search_context(plan['search_context_policy'])
                             args.extend(['--search-context',plan['search_context_policy']['mode']])

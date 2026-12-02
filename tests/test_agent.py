@@ -1,7 +1,11 @@
+import json
+
+import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from researchdesk.agent import build_agent
 from researchdesk.ledger import Ledger
+from researchdesk.storage import RecoveryError
 
 
 class ScriptedToolModel(GenericFakeChatModel):
@@ -46,6 +50,34 @@ def test_graph_policy_blocks_builtin_bypass_and_validates_raw_args(tmp_path, mon
     events = [json.loads(line) for line in (ledger.directory / "tool_events.jsonl").read_text().splitlines()]
     tool_events = [event for event in events if "tool" in event]
     assert len(tool_events) == 2
+
+
+def test_generation_thinking_stays_bound_across_resume(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_model(**kwargs):
+        calls.append(kwargs)
+        return ScriptedToolModel(messages=iter([]))
+
+    monkeypatch.setattr("researchdesk.agent.ChatDeepSeek", fake_model)
+    path = tmp_path / "run"
+    ledger = Ledger(path)
+    manifest = path / "run.json"
+    manifest.write_text(json.dumps({"model_settings": {"thinking": "disabled"}}), encoding="utf-8")
+    try:
+        build_agent(ledger)
+    finally:
+        ledger.store.close()
+    resumed = Ledger(path, resume=True)
+    try:
+        build_agent(resumed)
+        assert [call["extra_body"] for call in calls] == [{"thinking": {"type": "disabled"}}] * 2
+        manifest.write_text("{}", encoding="utf-8")
+        with pytest.raises(RecoveryError, match="Generation thinking setting differs"):
+            build_agent(resumed)
+        assert len(calls) == 2
+    finally:
+        resumed.store.close()
 
 
 def test_model_usage_events_record_every_call_without_report_content(tmp_path, monkeypatch):
