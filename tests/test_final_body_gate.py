@@ -99,6 +99,33 @@ def test_invalid_cli_options_rejected_before_credentials(monkeypatch,args):
     assert error.value.code==2
 
 
+@pytest.mark.parametrize("has_content", [False, True])
+def test_cli_does_not_publish_truncated_output(tmp_path, monkeypatch, has_content):
+    from researchdesk import cli, recovery
+
+    output = tmp_path / "runs"
+    document = tmp_path / "source.md"
+    document.write_text("Offline fixture.", encoding="utf-8")
+    monkeypatch.setattr(cli, "load_dotenv", lambda: None)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fixture")
+
+    def graph(ledger, *args, **kwargs):
+        source, = ledger.sources.values()
+        evidence = ledger.add_evidence("Fixture", source["id"], "Offline fixture.")
+        content = f"Offline fixture. [{evidence['id']}]\nThe next point is" if has_content else ""
+        return {"messages": [AIMessage(content=content, response_metadata={"finish_reason": "length"})]}
+
+    monkeypatch.setattr(recovery, "run_graph", graph)
+    args = ["Question", "--document", str(document), "--local-only", "--final-body-limit", "200",
+            "--output", str(output)]
+    assert cli.main(args) == 1
+    run, = output.iterdir()
+    metadata = json.loads((run / "run.json").read_text(encoding="utf-8"))
+    assert metadata["status"] == "failed" and metadata["response"]["finish_reason"] == "length"
+    assert not (run / "report.md").exists()
+    assert not (run / "final-body-check.json").exists()
+
+
 def test_publication_failure_resumes_finished_real_checkpoint_without_new_model_call(tmp_path,monkeypatch):
     from researchdesk import cli,agent
     from researchdesk import ledger as ledger_module

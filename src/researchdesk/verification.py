@@ -189,6 +189,8 @@ def load_run(directory):
     metadata = json.loads((directory / "run.json").read_text(encoding="utf-8"))
     if metadata.get("status") != "completed":
         raise VerificationError("Verify only a completed run.")
+    if (metadata.get("response") or {}).get("finish_reason") == "length":
+        raise VerificationError("The saved report was truncated by the model output limit.")
     draft = directory / "draft.md"
     report_path = draft if draft.is_file() else directory / "report.md"
     report = report_path.read_text(encoding="utf-8").split("\n## Evidence Ledger\n", 1)[0]

@@ -23,8 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .citations import CITATION
-from .citation_repair import verify_repaired_publication
-from .final_body_gate import REPAIR_V2
+from .final_body_gate import verify_completed
 from .ledger import now
 from .inspect_run import safe_event
 from .policy import ToolLimits
@@ -118,56 +117,90 @@ def checked_worker(job, request, action):
     return run_workflow(directory)["last_returncode"]
 
 
-def worker(root, run_id, action):
-    from .cli import main as research
+def running_attempt_id(attempt):
+    attempt_id = attempt.get("attempt_id")
+    if attempt.get("status") == "running" and isinstance(attempt_id, str) and ID.fullmatch(attempt_id):
+        return attempt_id
+    return None
 
+
+def watch_for_stop(job, attempt_id, finished):
+    request = job / "stop-request.json"
+    while not finished.wait(0.1):
+        try:
+            stop = read_json(request)
+        except (FileNotFoundError, ValueError):
+            continue
+        if stop == {"attempt_id": attempt_id} and not finished.is_set():
+            save_json(job / "attempt.json", {"status": "stopped", "attempt_id": attempt_id, "exit_code": 130})
+            # Exit in this worker. Checkpoints and the OS-owned lock handle interruption.
+            os._exit(130)
+
+
+def worker(root, run_id, action, attempt_id=None):
     root = Path(root).resolve()
     job = child_run_path(root / "jobs", run_id)
     with RunLock(job):
-        request = read_json(job / "job.json")
-        if request.get("checked_workflow", False):
-            save_json(job / "attempt.json", {"status": "running"})
-            code = 1
-            try:
-                code = checked_worker(job, request, action)
-                return code
-            finally:
-                save_json(job / "attempt.json", {"status": "exited", "exit_code": code})
-        research_root = root / "research"
-        if request["mode"] == "recovery_demo":
-            from .fault_worker import configure_workbench_demo
-
-            configure_workbench_demo(job, research_root, action, request.get("recovery_point") or "report")
-        args = ["--output", str(research_root)]
-        if action == "resume":
-            args.extend(["--resume", run_id])
-        elif request["mode"] == "demo":
-            args.extend(["--demo", "--", request["question"]])
-        else:
-            args.extend(["--max-model-calls", str(request["max_model_calls"]), "--max-tool-calls", "10",
-                         "--max-provider-requests", "4" if request["mode"] == "web" else "0",
-                         "--tool-retries", "0"])
-            if request["mode"] in {"local", "recovery_demo"}:
-                args.extend(["--local-only", "--document", str(job / "notes.md")])
-            if request.get("final_body_limit") is not None:
-                args.extend(["--final-body-limit", str(request["final_body_limit"])])
-            elif "final_body_limit" not in request and request.get("repair_unknown_citations", False):
-                # Jobs saved before the fields were split used a fixed limit.
-                args.extend(["--final-body-limit", "200"])
-            if request.get("repair_unknown_citations", False):
-                args.append("--repair-unknown-citations")
-            args.extend(["--", request["question"]])
-        save_json(job / "attempt.json", {"status": "running"})
+        attempt_path = job / "attempt.json"
+        identity = {}
+        if attempt_id is not None:
+            if not ID.fullmatch(attempt_id) or read_json(attempt_path) != {
+                "status": "starting", "attempt_id": attempt_id,
+            }:
+                raise RecoveryError("Worker attempt does not match its launch record.")
+            identity["attempt_id"] = attempt_id
+        save_json(attempt_path, {"status": "running", **identity})
+        finished = Event()
+        watcher = None
+        if identity:
+            watcher = Thread(target=watch_for_stop, args=(job, attempt_id, finished), daemon=True)
+            watcher.start()
         code = 1
         try:
-            code = research(args, run_id=None if action == "resume" else run_id)
+            code = run_worker(root, job, action)
+            return code
         finally:
-            save_json(job / "attempt.json", {"status": "exited", "exit_code": code})
-        return code
+            finished.set()
+            if watcher is not None:
+                watcher.join()
+            save_json(attempt_path, {"status": "exited", "exit_code": code, **identity})
+
+
+def run_worker(root, job, action):
+    from .cli import main as research
+
+    request = read_json(job / "job.json")
+    if request.get("checked_workflow", False):
+        return checked_worker(job, request, action)
+    research_root = root / "research"
+    if request["mode"] == "recovery_demo":
+        from .fault_worker import configure_workbench_demo
+
+        configure_workbench_demo(job, research_root, action, request.get("recovery_point") or "report")
+    args = ["--output", str(research_root)]
+    if action == "resume":
+        args.extend(["--resume", job.name])
+    elif request["mode"] == "demo":
+        args.extend(["--demo", "--", request["question"]])
+    else:
+        args.extend(["--max-model-calls", str(request["max_model_calls"]), "--max-tool-calls", "10",
+                     "--max-provider-requests", "4" if request["mode"] == "web" else "0",
+                     "--tool-retries", "0"])
+        if request["mode"] in {"local", "recovery_demo"}:
+            args.extend(["--local-only", "--document", str(job / "notes.md")])
+        if request.get("final_body_limit") is not None:
+            args.extend(["--final-body-limit", str(request["final_body_limit"])])
+        elif "final_body_limit" not in request and request.get("repair_unknown_citations", False):
+            # Jobs saved before the fields were split used a fixed limit.
+            args.extend(["--final-body-limit", "200"])
+        if request.get("repair_unknown_citations", False):
+            args.append("--repair-unknown-citations")
+        args.extend(["--", request["question"]])
+    return research(args, run_id=None if action == "resume" else job.name)
 
 
 class Runs:
-    """Own local subprocess handles. SQLite and the CLI own research state."""
+    """Manage local workers and stop requests scoped to a single launch attempt."""
 
     def __init__(self, root, allow_live):
         self.root = root.resolve()
@@ -194,8 +227,10 @@ class Runs:
                 if process.poll() is None:
                     return True
                 del self.processes[job.name]
-            attempt = job / "attempt.json"
-            if not attempt.is_file() or read_json(attempt)["status"] not in {"starting", "running"}:
+            attempt_path = job / "attempt.json"
+            attempt = read_json(attempt_path) if attempt_path.is_file() else {}
+            status = attempt.get("status")
+            if status not in {"starting", "running"} and not (status == "stopped" and attempt.get("attempt_id")):
                 return False
             # An orphaned worker can still own the attempt after the web server restarts.
             try:
@@ -235,7 +270,7 @@ class Runs:
         recovery_demo = details["mode"] == "recovery_demo"
         record = dict(id=job.name, mode=details["mode"], question=details["question"],
                     created_at=details["created_at"], status=status,
-                    can_stop=active and job.name in self.processes,
+                    can_stop=active and (job.name in self.processes or running_attempt_id(attempt) is not None),
                     can_resume=(self.allow_live or recovery_demo) and status == "interrupted"
                                and (bool(workflow) if checked else metadata.get("mode") == "live"
                                     and metadata.get("prepared") is True),
@@ -483,11 +518,12 @@ class Runs:
             self.save_suite(suite)
 
     def launch(self, job, action):
-        save_json(job / "attempt.json", {"status": "starting"})
+        attempt_id = uuid4().hex
+        save_json(job / "attempt.json", {"status": "starting", "attempt_id": attempt_id})
         try:
             with (job / "worker.log").open("ab") as log:
                 self.processes[job.name] = subprocess.Popen(
-                    [sys.executable, "-X", "utf8", "-c", WORKER, str(self.root), job.name, action],
+                    [sys.executable, "-X", "utf8", "-c", WORKER, str(self.root), job.name, action, attempt_id],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
@@ -499,7 +535,8 @@ class Runs:
         with self.lock:
             process = self.processes.get(job.name)
             if process is None or process.poll() is not None:
-                raise HTTPException(409, "This server does not own an active process for this run.")
+                self.stop_orphan(job)
+                return
             process.terminate()
             try:
                 process.wait(timeout=3)
@@ -509,13 +546,28 @@ class Runs:
             save_json(job / "attempt.json", {"status": "stopped", "exit_code": process.returncode})
             del self.processes[job.name]
 
+    def stop_orphan(self, job):
+        path = job / "attempt.json"
+        attempt = read_json(path) if path.is_file() else {}
+        attempt_id = running_attempt_id(attempt)
+        if attempt_id is None or not self.running(job):
+            raise HTTPException(409, "There is no active worker that can receive a stop request.")
+        save_json(job / "stop-request.json", {"attempt_id": attempt_id})
+        deadline = monotonic() + 3
+        while self.running(job):
+            if monotonic() >= deadline:
+                raise HTTPException(409, "Stop requested. The worker has not stopped yet.")
+            sleep(0.05)
+        if read_json(path) != {"status": "stopped", "attempt_id": attempt_id, "exit_code": 130}:
+            raise HTTPException(409, "The worker exited before acknowledging the stop request.")
+
 
 def read_completed_report(directory):
     citations = {}
     try:
         report, evidence, sources, metadata = load_run(directory)
-        if (metadata.get("final_body_policy") or {}).get("citation_repair") == REPAIR_V2:
-            verify_repaired_publication(directory, report, evidence, sources)
+        if metadata.get("final_body_policy") is not None or (directory / "final-body-check.json").is_file():
+            verify_completed(directory)
     except (ValueError, OSError, sqlite3.Error) as error:
         raise HTTPException(409, "The completed report could not be verified.") from error
     for eid, item in evidence.items():
@@ -546,7 +598,9 @@ def report_with_evidence(report, citations):
 
 def read_run_observability(directory):
     try:
-        metrics, events = run_metrics_snapshot(directory, count_evidence=True, include_citation_repair=True)
+        metrics, events = run_metrics_snapshot(
+            directory, count_evidence=True, include_citation_repair=True, include_model_budget=True,
+        )
     except sqlite3.Error:
         metrics, events = {}, []
     activity = []
@@ -557,8 +611,9 @@ def read_run_observability(directory):
     public_metrics = {key: metrics.get(key) for key in
                       ("model_calls", "tool_calls", "provider_requests", "tool_successes",
                        "tool_outcomes", "tool_success_rate", "retry_count", "recovery_replays", "evidence_count")}
-    if "citation_repair" in metrics:
-        public_metrics["citation_repair"] = metrics["citation_repair"]
+    for key in ("citation_repair", "model_budget"):
+        if key in metrics:
+            public_metrics[key] = metrics[key]
     return public_metrics, activity
 
 

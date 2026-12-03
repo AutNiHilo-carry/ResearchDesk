@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from threading import Event
 from zipfile import ZipFile
 
@@ -101,8 +102,7 @@ def test_offline_demo_serves_assets_and_resolves_report_citations(tmp_path, monk
         assert client.post(f"/api/runs/{run_id}/resume").status_code == 409
 
 
-def test_web_stops_and_resumes_same_scripted_checkpoint_without_new_calls(tmp_path, monkeypatch):
-    setup = """
+PARK_WORKER_ON_REPORT = """
 import sys
 from pathlib import Path
 def offline(event, args):
@@ -116,7 +116,10 @@ scripted_model()
 if sys.argv[3] == 'start':
     install_fault('report', Path(sys.argv[1]) / 'ready.json', Path(sys.argv[1]) / 'research')
 """
-    monkeypatch.setattr(web, "WORKER", setup + web.WORKER)
+
+
+def test_web_stops_and_resumes_same_scripted_checkpoint_without_new_calls(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "WORKER", PARK_WORKER_ON_REPORT + web.WORKER)
     with TestClient(web.create_app(tmp_path, allow_live=True), base_url="http://127.0.0.1") as client:
         started = client.post("/api/runs", json=dict(mode="local", question="Answer from the attached document.",
                                                    notes="Fixed evidence.", max_model_calls=3))
@@ -160,6 +163,74 @@ if sys.argv[3] == 'start':
         assert any(event["event"] == "model_completed" for event in activity)
         assert all(set(event) <= {"event_id", "event", "tool", "timestamp", "error_code", "will_retry"}
                    for event in activity)
+
+
+def test_restarted_web_stops_orphan_and_resumes_frozen_budget(tmp_path, monkeypatch):
+    server = """
+import sys
+from pathlib import Path
+from threading import Event
+from fastapi.testclient import TestClient
+from researchdesk import web
+
+root = Path(sys.argv[1])
+web.WORKER = sys.argv[2] + web.WORKER
+with TestClient(web.create_app(root, allow_live=True), base_url="http://127.0.0.1") as client:
+    reply = client.post("/api/runs", json={
+        "mode": "local", "question": "Use the attached evidence.", "notes": "Fixed evidence.",
+        "max_model_calls": 3,
+    })
+    reply.raise_for_status()
+    Event().wait()
+"""
+    safety_timeout = """
+from os import _exit
+from threading import Timer
+cleanup = Timer(90, _exit, (97,))
+cleanup.daemon = True
+cleanup.start()
+"""
+    setup = safety_timeout + PARK_WORKER_ON_REPORT
+    owner = subprocess.Popen([sys.executable, "-I", "-c", server, str(tmp_path), setup],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    marker = tmp_path / "ready.json"
+    try:
+        deadline = time.monotonic() + 35
+        while not marker.is_file() and owner.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.is_file() and owner.poll() is None
+        run_id = web.read_json(marker)["run_id"]
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+        owner.wait(timeout=10)
+
+    base_url = "http://127.0.0.1"
+    monkeypatch.setattr(web, "WORKER", PARK_WORKER_ON_REPORT + web.WORKER)
+    job = tmp_path / "jobs" / run_id
+    report_path = tmp_path / "research" / run_id / "report.md"
+    interrupted_report = report_path.read_bytes()
+    attempt_id = web.read_json(job / "attempt.json")["attempt_id"]
+    url = f"/api/runs/{run_id}"
+    with TestClient(web.create_app(tmp_path, allow_live=True), base_url=base_url) as restarted:
+        active = restarted.get(url).json()
+        assert active["status"] == "running" and active["can_stop"] and not active["can_resume"]
+        assert restarted.post(url + "/resume").status_code == 409
+        stopped = restarted.post(url + "/stop")
+        assert stopped.status_code == 200, stopped.text
+        record = stopped.json()
+        assert record["status"] == "interrupted" and record["stopped_by_workbench"] and record["can_resume"]
+        assert restarted.get(url).json()["metrics"] == active["metrics"]
+        assert web.read_json(job / "stop-request.json") == {"attempt_id": attempt_id}
+        assert restarted.post(url + "/stop").status_code == 409
+
+        assert restarted.post(url + "/resume").status_code == 202
+        done = wait_for(restarted, run_id, lambda item: item["status"] == "completed")
+        assert done["id"] == run_id and done["resume_count"] == 1
+        assert done["metrics"] == active["metrics"]
+        assert report_path.read_bytes() == interrupted_report
+        assert web.read_json(job / "attempt.json")["attempt_id"] != attempt_id
+        assert restarted.get(url + "/report.zip").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -207,6 +278,7 @@ def test_offline_recovery_demo_resumes_after_web_server_restart(tmp_path, payloa
             **stopped["metrics"], "model_calls": 2, "recovery_replays": replays_after,
             "retry_count": retries_after, "tool_success_rate": 1, "tool_successes": 1,
             "evidence_count": 1,
+            "model_budget": {"limit": 3, "reserved": 2, "remaining": 1},
         }
         summary = restarted.get(f"/api/runs/{run_id}/run-summary.json").json()
         assert summary["recovery_demo_before"] == before

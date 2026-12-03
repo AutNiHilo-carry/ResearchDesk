@@ -1,5 +1,5 @@
 """One bounded, auditable report repair. Framework graph recovery stays in LangGraph."""
-from .citations import CitationSyntaxError, archive_and_normalize
+from .citations import CITATION, CitationSyntaxError, archive_and_normalize
 import argparse
 import difflib
 import json
@@ -87,8 +87,10 @@ def validate_body_limit(state, metadata, directory):
 
 
 VERIFICATION_TAIL_POLICY = 'repair-verification-tail-v1'
+FACT_RETENTION_POLICY = 'original-factual-lines-v1'
 TAIL_FALLBACK_REASONS = {'insufficient_budget_for_repair_and_verification',
-                         'repair_generation_stopped_for_verification_budget'}
+                         'repair_generation_stopped_for_verification_budget',
+                         'candidate_output_truncated'}
 
 
 BUDGET_CONTEXT_PROMPT = """应用提供了 budget_context：这是修订开始时的持久化预算快照，不是实时余额。
@@ -173,7 +175,12 @@ def frozen_feedback(report, rows):
                 feedback_origin="frozen_baseline_evaluation")
 
 
-def selection(original, candidate):
+def factual_lines(assessment):
+    return {" ".join(CITATION.sub("", row["text"]).split())
+            for row in assessment["units"] if row["factual"] or row["citations"]}
+
+
+def selection(original, candidate, *, fact_retention=False):
     before, after = original["metrics"], candidate["metrics"]
     reasons = []
     if after["factual_units"] < 1 or after["citation_links"] < 1:
@@ -187,6 +194,8 @@ def selection(original, candidate):
             reasons.append(name + "_regression")
     if after["covered_units"] < before["covered_units"]:
         reasons.append("fewer_supported_units")
+    if fact_retention and not factual_lines(original) <= factual_lines(candidate):
+        reasons.append("original_factual_lines_changed")
     if after["invalid_links"] or after["conflicted_units"]:
         reasons.append("invalid_or_conflicted_evidence")
     return dict(accepted=not reasons, reasons=reasons, review_required=True)
@@ -263,6 +272,7 @@ def fork_run(source, destination, *, budget_context=None, body_limit=None):
     atomic_text(destination / "run.json", json.dumps(metadata, ensure_ascii=False, indent=2))
     state = dict(version=1, round_limit=1, rounds_used=0, checks_started=[], status="prepared",
                  verification_tail_policy=VERIFICATION_TAIL_POLICY,
+                 fact_retention_policy=FACT_RETENTION_POLICY,
                  original_report_sha256=digest(report), source_run_directory=str(source.resolve()),
                  started_at=now(), repair_prompt_sha256=digest(prompt_text(REPAIR_PROMPT, "repair", metadata.get("report_policy"))))
     if policy['version'] != 'off':
@@ -287,6 +297,9 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
             raise RecoveryError("Unsupported repair state.")
         if state.get('verification_tail_policy',VERIFICATION_TAIL_POLICY) != VERIFICATION_TAIL_POLICY:
             raise RecoveryError('Unsupported repair verification-tail policy.')
+        retention_policy = state.get('fact_retention_policy')
+        if retention_policy not in {None, FACT_RETENTION_POLICY}:
+            raise RecoveryError('Unsupported repair fact retention policy.')
         metadata = json.loads((destination / "run.json").read_text(encoding="utf-8"))
         context_version = validate_budget_context(state, metadata, destination)
         limit = validate_body_limit(state, metadata, destination)
@@ -378,6 +391,10 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                     if limit is not None:
                         data['body_constraint'] = state['original_body_constraints']
                         advisory = '本次修订还须满足以下应用正文合同：\n'+counting_instruction(limit)+'\n'
+                    if retention_policy == FACT_RETENTION_POLICY:
+                        advisory += ('应用会逐行核对原稿中含事实或引用的陈述。'
+                                     '请保留这些行的文字，可以修正或补充引用。'
+                                     '如需删改原断言以纠错，请输出供复核的完整候选。\n')
                     if context_version == 'snapshot-v1':
                         data['budget_context'] = budget_context_snapshot(ledger, metadata)
                         advisory += BUDGET_CONTEXT_PROMPT + '\n'
@@ -411,7 +428,10 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                 else:
                     result = graph_runner(ledger, prepared, ToolLimits(**metadata["tool_policy"]), metadata["model"],
                                           thread_id=destination.name + ":repair-1", **options)
-                    content = result["messages"][-1].content
+                    message = result["messages"][-1]
+                    if message.response_metadata.get("finish_reason") == "length":
+                        raise RepairDeferred("candidate_output_truncated")
+                    content = message.content
                     if not isinstance(content, str):
                         raise VerificationError("Repair graph did not return a text report.")
                     atomic_text(candidate_path, content)
@@ -447,7 +467,7 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                                         selected='original',review_required=True)
                     else:
                         after = check("candidate", content)
-                        decision = selection(before, after)
+                        decision = selection(before, after, fact_retention=retention_policy is not None)
                         decision["selected"] = "candidate" if decision["accepted"] else "original"
                         state["candidate_metrics"] = after["metrics"]
                         if decision["accepted"]:

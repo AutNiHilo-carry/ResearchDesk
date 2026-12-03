@@ -1,9 +1,11 @@
 """Recover an overflow fallback after actual CLI process termination."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -128,6 +130,11 @@ def test_overflow_publication_resumes_after_process_kill(tmp_path, boundary):
     assert selection['candidate_sha256'] == digest((run / 'overflow-candidate.md').read_text(encoding='utf-8'))
     metrics = run_metrics(run)
     assert (metrics['model_calls'], metrics['tool_calls']) == (3, 2)
+    database = (run / 'application.sqlite3').as_uri() + '?mode=ro'
+    reservation_query = 'SELECT call_id, role, state, usage FROM model_call_reservations ORDER BY call_id'
+    with closing(sqlite3.connect(database, uri=True)) as connection:
+        reservations = connection.execute(reservation_query).fetchall()
+    assert len(reservations) == 3 and all(row[2] == 'completed' for row in reservations)
 
     resumed = subprocess.run(
         [*command, '--resume', run.name], cwd=tmp_path, env=environment, capture_output=True, timeout=30,
@@ -140,7 +147,9 @@ def test_overflow_publication_resumes_after_process_kill(tmp_path, boundary):
     selected = (run / 'draft.md').read_text(encoding='utf-8')
     assert selected.startswith('Fixture fact. [')
     assert selection['selected_sha256'] == digest(selected)
-    verify_completed(run)
+    assert verify_completed(run) == selection
+    with closing(sqlite3.connect(database, uri=True)) as connection:
+        assert connection.execute(reservation_query).fetchall() == reservations
     resumed_metrics = run_metrics(run)
     for count in ('model_calls', 'tool_calls'):
         assert resumed_metrics[count] == metrics[count]

@@ -19,8 +19,9 @@ class Checker:
         self.calls = 0
     def __call__(self, payload):
         self.calls += 1
+        snippets = {entry["evidence_id"]: entry["snippet"] for entry in payload["evidence"]}
         return {"units": [dict(unit_id=row["unit_id"], factual=True, reason="测试桩",
-            links=[dict(evidence_id=eid, verdict="unsupported" if "没有依据" in row["text"] else "supported",
+            links=[dict(evidence_id=eid, verdict="supported" if snippets[eid] in row["text"] else "unsupported",
                         reason="测试桩") for eid in row["citations"]]) for row in payload["units"]]}
 
 
@@ -32,7 +33,7 @@ def source_run(tmp_path):
     runtime = ResearchTools(ledger, "", limits=ToolLimits(max_calls=4, max_provider_requests=0))
     evidence = runtime.executor.execute("record_evidence",
         {"claim": "事实A", "source_id": saved["id"], "snippet": "事实A。"}, operation_id="original-record")
-    report = f"事实A。[{evidence['id']}]\n没有依据的断言。[{evidence['id']}]"
+    report = f"事实A。[{evidence['id']}]\n事实B。[{evidence['id']}]"
     ledger.save_report(report)
     metadata = dict(format_version=2, status="completed", mode="live", model="fixture",
         question="Question", prepared=True, requires_search=False, allowed_tools=["read_source", "record_evidence"],
@@ -90,13 +91,17 @@ def test_invalid_candidate_falls_back_without_extra_checker_request(source_run, 
 
 def test_wide_candidate_is_archived_then_bound_and_assessed_canonically(source_run, tmp_path):
     from researchdesk.verification import digest
-    source, _, eid, _, feedback = source_run
+    source, sid, eid, _, feedback = source_run
     original_bytes = (source / "report.md").read_bytes()
-    raw = f"事实A。［{eid}］\n事实A。［{eid}］"
-    canonical = raw.replace("［", "[").replace("］", "]")
+    raw = ""
+    canonical = ""
     checker, graph_calls = Checker(), []
-    def graph(*args, **kwargs):
+    def graph(ledger, *args, **kwargs):
+        nonlocal raw, canonical
         graph_calls.append(1)
+        second = ledger.add_evidence("事实B", sid, "事实B。")
+        raw = f"事实A。［{eid}］\n事实B。［{second['id']}］"
+        canonical = raw.replace("［", "[").replace("］", "]")
         return {"messages": [AIMessage(content=raw)]}
     destination = tmp_path / "candidate"
     state = repair_run(source, destination, feedback_rows=feedback, checker=checker, graph_runner=graph)
@@ -144,6 +149,30 @@ def test_vacuous_or_fact_dropping_candidate_cannot_pass_support_gate():
     assert not selection(before, empty)["accepted"]
     one = {"metrics": dict(before["metrics"], factual_units=1, covered_units=1)}
     assert "fewer_supported_units" in selection(before, one)["reasons"]
+
+
+@pytest.mark.parametrize("finish_reason,rejection,checker_calls", [
+    ("stop", "original_factual_lines_changed", 1),
+    ("length", "candidate_output_truncated", 0),
+])
+def test_repair_keeps_original_when_fact_is_dropped_or_generation_is_truncated(
+    source_run, tmp_path, finish_reason, rejection, checker_calls,
+):
+    source, _, eid, _, feedback = source_run
+    checker = Checker()
+    def graph(*args, **kwargs):
+        return {"messages": [AIMessage(content=f"事实A。[{eid}]",
+                                       response_metadata={"finish_reason": finish_reason})]}
+
+    destination = tmp_path / "candidate"
+    state = repair_run(source, destination, feedback_rows=feedback, checker=checker, graph_runner=graph)
+    assert state["selection"] == {
+        "accepted": False, "selected": "original", "review_required": True, "reasons": [rejection],
+    }
+    assert checker.calls == checker_calls
+    assert (destination / "report.md").read_bytes() == (source / "report.md").read_bytes()
+    assert repair_run(None, destination, checker=checker, graph_runner=graph, resume=True) == state
+    assert checker.calls == checker_calls
 
 
 def test_uncertain_checker_result_is_not_automatically_retried(source_run, tmp_path):

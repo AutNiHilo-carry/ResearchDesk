@@ -10,7 +10,7 @@ from researchdesk.context_policy import prepare_input
 from researchdesk.ledger import Ledger
 from researchdesk.model_budget import VERSION, model_budget_for
 from researchdesk.policy import ToolLimits
-from researchdesk.repair import repair_run
+from researchdesk.repair import fork_run, repair_run
 from researchdesk.storage import RecoveryError, atomic_text
 from researchdesk.verification import SYSTEM_PROMPT_V2, digest
 from researchdesk.workflow import create_workflow, run_workflow
@@ -241,6 +241,7 @@ def test_offline_result_checks_fallback_to_original_without_rewriting_state(work
 @pytest.mark.parametrize("candidate_label, status, exit_code", [
     ("supported", "passed", 0), ("not_applicable", "review_required", 3),
     ("unmatched", "unknown", 3),
+    ("rewritten", "not_applicable", 3),
 ])
 def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
         workflow, tmp_path, monkeypatch, candidate_label, status, exit_code):
@@ -260,12 +261,23 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
     def repair(source, destination, *, resume=False):
         def graph(ledger, *args, **kwargs):
             evidence_id = next(iter(ledger.evidence))
-            text = "A different line." if candidate_label == "unmatched" else "A fact."
+            text = "A different line." if candidate_label in {"unmatched", "rewritten"} else "A fact."
             return {"messages": [AIMessage(content=f"{text}[{evidence_id}]\nAnother line.[{evidence_id}]")]}
+        if candidate_label == "unmatched" and not resume:
+            fork_run(source, destination)
+            state_path = destination / "repair-state.json"
+            historical = json.loads(state_path.read_bytes())
+            historical.pop("fact_retention_policy")
+            atomic_text(state_path, json.dumps(historical))
+            resume = True
         return repair_run(source, destination, checker=ChangingChecker(), graph_runner=graph, resume=resume)
 
     state = run_workflow(root, research_runner=research, repair_runner=repair)
-    assert state["status"] == "model_support_gate_passed" and state["result"]["selected"] == "candidate"
+    if candidate_label == "rewritten":
+        assert state["status"] == "needs_review" and state["result"]["selected"] == "original"
+        assert state["result"]["repair_selection"]["reasons"] == ["original_factual_lines_changed"]
+    else:
+        assert state["status"] == "model_support_gate_passed" and state["result"]["selected"] == "candidate"
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
     def forbidden(*args, **kwargs):
@@ -279,8 +291,9 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
     gate = json.loads((output / "gate.json").read_bytes())
     assert gate["status"] == ("passed" if exit_code == 0 else "review_required")
     assert gate["factuality_gate"]["status"] == status
-    assert gate["model_support_gate"]["accepted"]
-    assert gate["factuality_gate"]["matched_units"] == (0 if status == "unknown" else 1)
+    assert gate["model_support_gate"]["accepted"] == (candidate_label != "rewritten")
+    if candidate_label != "rewritten":
+        assert gate["factuality_gate"]["matched_units"] == (0 if status == "unknown" else 1)
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert orchestration.main() == 1  # Existing results cannot be overwritten.
 

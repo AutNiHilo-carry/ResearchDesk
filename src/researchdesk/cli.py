@@ -127,6 +127,8 @@ def main(argv=None, *, model_name=None, run_id=None):
                 metadata = None
                 raise RecoveryError("This legacy/demo run cannot be resumed.")
             if metadata.get("status") == "completed" and (directory / "report.md").is_file():
+                if (metadata.get("response") or {}).get("finish_reason") == "length":
+                    raise RecoveryError("The saved report was truncated by the model output limit.")
                 verify_completed_policy(directory)
                 verify_completed_inspection(directory)
                 verify_final_body(directory)
@@ -210,8 +212,8 @@ def main(argv=None, *, model_name=None, run_id=None):
             content = message.content
             if isinstance(content, list):
                 content = "\n".join(block.get("text", "") for block in content if isinstance(block, dict))
-            if metadata["response"]["finish_reason"] == "length" and not content.strip():
-                raise RecoveryError("The model exhausted its output budget before generating a report body.")
+            if metadata["response"]["finish_reason"] == "length":
+                raise RecoveryError("The model exhausted its output budget. The incomplete report was not published.")
             from .final_body_gate import select_body
             selected, selection = select_body(ledger, content)
             try:

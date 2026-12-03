@@ -13,7 +13,7 @@ from .policy import ToolLimits
 from .inspect_run import inspect_run, markdown as diagnostic_markdown
 from .ledger import now
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
-from .repair import repair_run, selection
+from .repair import FACT_RETENTION_POLICY, repair_run, selection
 from .report_policy import policy_spec
 from .search_context import policy_spec as search_context_spec,validate_spec as validate_search_context
 from .storage import RecoveryError, RunLock, atomic_text
@@ -173,7 +173,10 @@ def assemble(directory, state):
     selected_path = candidate / "revisions" / (chosen + "-quality.json")
     before = load_quality(before_path, original, evidence, sources)
     current = before if chosen == "original" else load_quality(selected_path, body, evidence, sources)
-    gate = selection(before, current)
+    retention_policy = repair.get("fact_retention_policy")
+    if retention_policy not in {None, FACT_RETENTION_POLICY}:
+        raise RecoveryError("Unsupported repair fact retention policy.")
+    gate = selection(before, current, fact_retention=retention_policy is not None)
     if gate["accepted"] != repair["selection"]["accepted"]:
         raise RecoveryError("Saved selection disagrees with the recomputed support gate.")
     return dict(status="model_support_gate_passed" if gate["accepted"] else "needs_review",

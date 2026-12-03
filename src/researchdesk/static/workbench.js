@@ -426,8 +426,11 @@ function renderRun(run) {
   byId("resume").hidden = !run.can_resume;
   byId("resume-count").hidden = !run.resume_count;
   byId("resume-count").textContent = run.resume_count ? `已恢复 ${run.resume_count} 次` : "";
-  byId("model-calls").textContent = run.model_limit
-    ? `${run.metrics.model_calls ?? "—"} / ${run.model_limit}` : run.metrics.model_calls ?? "—";
+  const modelBudget = run.metrics.model_budget;
+  byId("model-calls-label").textContent = run.model_limit == null && !modelBudget ? "模型调用" : "模型额度";
+  byId("model-calls").textContent = modelBudget
+    ? `${modelBudget.reserved} / ${modelBudget.limit}`
+    : run.model_limit == null ? run.metrics.model_calls ?? "—" : `— / ${run.model_limit}`;
   byId("tool-calls").textContent = run.metrics.tool_calls ?? "—";
   byId("provider-requests").textContent = run.metrics.provider_requests ?? "—";
   const { tool_success_rate, tool_successes, tool_outcomes, retry_count, recovery_replays } = run.metrics;

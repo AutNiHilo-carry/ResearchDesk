@@ -26,8 +26,8 @@ def frozen(source,body):
 
 def test_length_failure_triggers_one_repair_even_when_original_model_gate_passes(source_run,tmp_path):
     source,_,eid,_,_=source_run
-    original='事实A。'+'长'*201+f'[{eid}]'
-    feedback=frozen(source,original)  # Deliberately permissive fixture labels, not semantic correctness.
+    original=f'事实A。[{eid}]\n'+'-'*201
+    feedback=frozen(source,original)  # Removing a Markdown divider leaves the factual line intact.
     before=(source/'draft.md').read_bytes()
     calls=[]
     checker=Checker()

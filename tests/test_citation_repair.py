@@ -1,5 +1,7 @@
 import json
 import sqlite3
+from io import BytesIO
+from zipfile import ZipFile
 from contextlib import closing
 
 import pytest
@@ -120,8 +122,22 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
             assert unknown not in run["report"]
             repair = {"request_state": "completed", "replacement_count": 1}
             assert run["metrics"]["citation_repair"] == repair
-            assert client.get(url + "/run-summary.json").json()["metrics"]["citation_repair"] == repair
+            summary = client.get(url + "/run-summary.json").json()
+            assert summary["metrics"] == run["metrics"]
+            assert run["metrics"]["model_calls"] == 2
+            assert run["metrics"]["model_budget"] == {"limit": 3, "reserved": 3, "remaining": 0}
+            download = client.get(url + "/report.zip")
+            assert download.status_code == 200
+            with ZipFile(BytesIO(download.content)) as archive:
+                assert json.loads(archive.read("run-summary.json")) == summary
+                assert archive.read("report.md").decode("utf-8").startswith(run["report"])
             verify_completed(directory)
+
+            receipt_file = directory / "final-body-check.json"
+            receipt["publication"] = "unexpected"
+            receipt_file.write_text(json.dumps(receipt), encoding="utf-8")
+            assert client.get(url + "/report.zip").status_code == 409
+            assert client.get(url + "/run-summary.json").json()["citation_check"] is None
         return
 
     if scenario == "resume":

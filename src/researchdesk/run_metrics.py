@@ -3,13 +3,16 @@ import json
 import sqlite3
 from collections import Counter
 
+from .model_budget import budget_snapshot
+
 
 def run_metrics(directory):
     metrics, _ = run_metrics_snapshot(directory)
     return metrics
 
 
-def run_metrics_snapshot(directory, *, count_evidence=False, include_citation_repair=False):
+def run_metrics_snapshot(directory, *, count_evidence=False, include_citation_repair=False,
+                         include_model_budget=False):
     path = directory / "application.sqlite3"
     if not path.exists():
         return {"model_calls": None, "total_tokens": None, "tool_success_rate": None, "retry_count": None}, []
@@ -21,6 +24,7 @@ def run_metrics_snapshot(directory, *, count_evidence=False, include_citation_re
         operations = list(connection.execute("SELECT id,attempts,result FROM dispatches"))
         counters = dict(connection.execute("SELECT name,value FROM counters"))
         evidence = connection.execute("SELECT COUNT(*) FROM records WHERE kind='evidence'").fetchone()[0] if count_evidence else None
+        budget = budget_snapshot(connection) if include_model_budget else None
         repair = None
         if include_citation_repair:
             from .citation_repair import repair_snapshot
@@ -32,6 +36,8 @@ def run_metrics_snapshot(directory, *, count_evidence=False, include_citation_re
         metrics["evidence_count"] = evidence
     if repair is not None:
         metrics["citation_repair"] = repair
+    if budget is not None:
+        metrics["model_budget"] = {key: budget[key] for key in ("limit", "reserved", "remaining")}
     return metrics, events
 
 
