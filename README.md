@@ -6,7 +6,7 @@ ResearchDesk 是面向开发者的**技术研究与选型 Agent**。给它一个
 
 基于 Python、Deep Agents、LangGraph 和 SQLite，提供命令行和本地 FastAPI 工作台。
 
-[查看 SQLite 报告](docs/portfolio-demo-v1.md#精简报告全文) · [五分钟演示路线](docs/portfolio-demo-v1.md#五分钟讲解路线) · [零 API 快速开始](#零-api-快速开始)
+[查看 SQLite 报告](docs/portfolio-demo-v1.md#精简报告全文) · [25 秒工作台演示](docs/portfolio-demo-v1.md#25-秒工作台演示) · [五分钟演示路线](docs/portfolio-demo-v1.md#五分钟讲解路线) · [零 API 快速开始](#零-api-快速开始)
 
 ## 一个真实案例
 
