@@ -99,7 +99,34 @@ Codex 离线预审确认原报告覆盖三项业务要求，也定位了两处�
 1. 原报告在说明分步备份锁行为后，推测 checkpoint 与备份读锁的交互可能造成等待。引文只能支持短暂锁定源库及等待时间未测。本地候选稿删去该机制推测。
 2. 原报告用「未测延迟、锁等待或断电恢复率」的摘录支持「未固定 SQLite 版本、未做数据库实验」。本地候选稿改用明确说明版本与实验范围的来源文字。
 
-前述运行次数和模型评分绑定实际 Web 输出。下载报告在同一正文后附了六条去重证据，复核包保存原正文与空白量表。原报告正文的 SHA-256 为 `d6cf57c939b1cf8f07ece5bfc3dc2e75f1731b3a47c1b376c741a7d49388b1b8`。候选稿只做了离线编辑与 Codex 预审，人工验收待完成。
+前述运行次数和模型评分绑定实际 Web 输出。下载报告在同一正文后附了六条去重证据，复核包保存原正文与空白量表。原报告正文的 SHA-256 为 `d6cf57c939b1cf8f07ece5bfc3dc2e75f1731b3a47c1b376c741a7d49388b1b8`。两处文字调整先在长候选稿中验证，随后整理为包含六处引用的精简版。
+
+### 精简报告全文
+
+#### SQLite WAL 在线备份
+
+> **每天只复制主 `.db` 文件不稳妥。** 将数据库主文件与 WAL 分离，可能丢失已提交事务或导致数据库损坏。[Eeafaed41e9253538]
+>
+> WAL 属于数据库的持久状态。复制或移动数据库时应保留相应 WAL。[E64e1c1c3499958e6]
+>
+> 建议使用 SQLite Online Backup API。它可以分步复制在线源库，分步时只在读取期间短暂锁定源库。[E0cace6eb8be63f87]
+>
+> 备份成功完成后可得到源库快照。也可选用 `VACUUM INTO`，将在线数据库复制到另一文件。[E956a4eb2f1fb230e]
+>
+> 资料未测量备份延迟、锁等待或断电恢复率，无法据此承诺零阻塞或已验证断电安全。[Eff85a48a7fb36c0c]
+>
+> 现有资料不足以证明活动数据库分别复制主文件和 WAL 会得到一致备份。[E32c7fe9f46c4c89a]
+
+[Eeafaed41e9253538]: ../evals/fixtures/sqlite-wal-backup-portfolio-v1.md
+[E64e1c1c3499958e6]: ../evals/fixtures/sqlite-wal-backup-portfolio-v1.md
+[E0cace6eb8be63f87]: ../evals/fixtures/sqlite-backup-portfolio-v1.md
+[E956a4eb2f1fb230e]: ../evals/fixtures/sqlite-backup-portfolio-v1.md
+[Eff85a48a7fb36c0c]: ../evals/fixtures/sqlite-backup-portfolio-v1.md
+[E32c7fe9f46c4c89a]: ../evals/fixtures/sqlite-wal-backup-portfolio-v1.md
+
+### 精简版的作者意见
+
+2026-12-04，项目作者在对话中回复「可以」，同意将精简版用于作品集展示。精简版由 Codex 基于冻结摘记离线编辑。其正文 SHA-256 为 `35b6f88aa812b18dbf023789dc5543e4845c66fdd2c246437727d0b1037b82c4`，对应的复核材料内容指纹（SHA-256）为 `f4d2d2062f0dc377c96d277822c37a2c3999526826ae340b88a77cba1b72663c`。作者意见覆盖整篇的展示决定，逐条人工评分和独立验收仍待完成。
 
 ## 作品集版结项范围
 
