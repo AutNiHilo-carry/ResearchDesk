@@ -1,6 +1,15 @@
 # 文档导航
 
-首次运行从 [快速开始](quickstart.md) 开始；项目定位和完成边界见 [当前质量阶段](status-20261123-quality.md)、[交付机制快照](status-20261123.md)与 [方向约束](direction.md)。
+## 从这里开始
+
+| 想看什么 | 入口 |
+| --- | --- |
+| 安装与运行 | [快速开始](quickstart.md) |
+| 真实研究案例 | [SQLite 在线备份报告与证据](portfolio-demo-v1.md#sqlite-在线备份工作台案例) |
+| Web 工作台 | [25 秒离线演示](portfolio-demo-v1.md#25-秒工作台演示) · [本地启动与操作](quickstart.md#本地网页) |
+| 工程验收 | [离线 CI](offline-ci.md) · [故障恢复复验](recovery-ci.md) · [wheel 安装](wheel-installation.md) |
+| 研究质量 | [阶段结果](status-20261123-quality.md) · [评分与人工验收边界](model-assessment-boundary.md) |
+| 项目方向 | [方向约束](direction.md) · [交付机制快照](status-20261123.md) |
 
 ## 运行与交付
 
@@ -70,30 +79,19 @@
 
 评测任务可通过 [任务 ID 选择](report-task-selection.md)准备，避免复制或改写原任务集。
 
-[后序三题真实对照](technical-selection-next-pilot.md)记录 PostgreSQL 并发与证据不足场景的分数、用量及待复核缺口。
+## 历史策略对照与复放
 
-[逐行引用缺口视图](citation-gap-view.md)复用已有模型标签，离线定位具体句子与证据关系。
-
-[外部副作用题定向修订](targeted-repair-budget-result.md)记录反馈复用、实际预算停止和原稿保留结果。
-
-[候选修订预算快照](repair-budget-context.md)说明显式启用、输入冻结、恢复拒绝及与硬预算的边界。
-
-[修订预算提示真实对照](repair-budget-comparison.md)记录 off 与 snapshot-v1 的候选质量、用量及不晋升决定。
-
-[被拒候选联合推断核查](repair-inference-pilot.md)并列记录四句原逐行标签与独立模型意见，区分附件补充关联和正文引用质量。
-
-[前提正文单次修订](premise-body-pilot.md)记录未改善的引用指标、业务 rubric 漏检的长度约束及不晋升决定。
-
-[正文确定性约束](body-constraints.md)说明计数合同、独立应用检查状态、历史兼容和零 API 重检入口。
-
-[计数合同两题真实对照](counting-contract-pilot.md)记录15次真实请求、3份超长正文、模型与应用门槛差异及不晋升决定。
-
-[正文上限真实修订](body-limit-live-repair.md)记录缩短后的证据回退、预算不足停止和两次新增请求的回执。
-
-[保留结论标签复核材料](abstention-label-review.md)整理8组候选句对与4处保存标签差异，附完整上下文和空白人工表；事后开发选例不构成准确率结果。
-
-[事实性边界固定上下文探针](factuality-boundary-probe.md)记录6条构造案例、两次固定输入评分与3975返回 Token；与候选参考相同不代表独立人工准确率或原分歧已解决。
-
-[原报告完整批次复放](original-batch-stability.md)记录12行、8条证据的两次原输入评分：新增6529返回 Token，标签与历史一致，仍不确定语义正确性及跨报告差异原因。
-
-[v2正式复放与跨报告差异](v2-formal-stability.md)记录两轮新增评分、2条事实性排除变化及WAL覆盖率分母变化，保留原成绩，不把更高指标当作报告改进。
+- [后序三题真实对照](technical-selection-next-pilot.md)记录 PostgreSQL 并发与证据不足场景的分数、用量及待复核缺口。
+- [逐行引用缺口视图](citation-gap-view.md)复用已有模型标签，离线定位具体句子与证据关系。
+- [外部副作用题定向修订](targeted-repair-budget-result.md)记录反馈复用、实际预算停止和原稿保留结果。
+- [候选修订预算快照](repair-budget-context.md)说明显式启用、输入冻结、恢复拒绝及与硬预算的边界。
+- [修订预算提示真实对照](repair-budget-comparison.md)记录 off 与 snapshot-v1 的候选质量、用量及不晋升决定。
+- [被拒候选联合推断核查](repair-inference-pilot.md)并列记录四句原逐行标签与独立模型意见，区分附件补充关联和正文引用质量。
+- [前提正文单次修订](premise-body-pilot.md)记录未改善的引用指标、业务 rubric 漏检的长度约束及不晋升决定。
+- [正文确定性约束](body-constraints.md)说明计数合同、独立应用检查状态、历史兼容和零 API 重检入口。
+- [计数合同两题真实对照](counting-contract-pilot.md)记录15次真实请求、3份超长正文、模型与应用门槛差异及不晋升决定。
+- [正文上限真实修订](body-limit-live-repair.md)记录缩短后的证据回退、预算不足停止和两次新增请求的回执。
+- [保留结论标签复核材料](abstention-label-review.md)整理8组候选句对与4处保存标签差异，附完整上下文和空白人工表；事后开发选例不构成准确率结果。
+- [事实性边界固定上下文探针](factuality-boundary-probe.md)记录6条构造案例、两次固定输入评分与3975返回 Token；与候选参考相同不代表独立人工准确率或原分歧已解决。
+- [原报告完整批次复放](original-batch-stability.md)记录12行、8条证据的两次原输入评分：新增6529返回 Token，标签与历史一致，仍不确定语义正确性及跨报告差异原因。
+- [v2正式复放与跨报告差异](v2-formal-stability.md)记录两轮新增评分、2条事实性排除变化及WAL覆盖率分母变化，保留原成绩，不把更高指标当作报告改进。

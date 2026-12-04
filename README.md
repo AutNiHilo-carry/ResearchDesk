@@ -6,7 +6,7 @@ ResearchDesk 是面向开发者的**技术研究与选型 Agent**。给它一个
 
 基于 Python、Deep Agents、LangGraph 和 SQLite，提供命令行和本地 FastAPI 工作台。
 
-[查看 SQLite 报告](docs/portfolio-demo-v1.md#精简报告全文) · [25 秒工作台演示](docs/portfolio-demo-v1.md#25-秒工作台演示) · [五分钟演示路线](docs/portfolio-demo-v1.md#五分钟讲解路线) · [零 API 快速开始](#零-api-快速开始)
+[查看 SQLite 报告](docs/portfolio-demo-v1.md#精简报告全文) · [25 秒工作台演示](docs/portfolio-demo-v1.md#25-秒工作台演示) · [零 API 快速开始](#零-api-快速开始) · [文档导航](docs/index.md)
 
 ## 一个真实案例
 
@@ -51,29 +51,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m researchdesk.web
 ```
 
-- **运行离线示例。** 点击报告中的引用查看原文。使用「下载报告与证据」获取 `report.md`、`evidence.json` 和 `run-summary.json`。
-- **离线恢复演示。** 选「报告写入后」，在「已中断」状态下点击「恢复运行」。核对运行 ID、模型额度和工具次数。该场景使用固定资料和脚本模型，外部模型与搜索请求均为零。
-- **复验恢复批次。** 「运行全部离线场景」可重跑五种故障与预算组合，并导出可离线校验的 ZIP。 [五分钟讲解与复验命令](docs/portfolio-demo-v1.md#五分钟讲解路线) · [恢复复验包说明](docs/recovery-ci.md)
-
-工作台绑定本机回环地址，运行记录保存在 `runs/web`。下载恢复复验包后，用 `python -m researchdesk.recovery_bundle candidate.zip` 校验完整性和引用，或加 `--baseline baseline.zip` 对比两次恢复结果。
+在工作台可以运行离线示例、点击引用查看证据，或选「报告写入后」体验中断恢复。 [网页操作与恢复复验](docs/quickstart.md#本地网页) · [五分钟讲解路线](docs/portfolio-demo-v1.md#五分钟讲解路线)
 
 ## 真实研究
 
-按快速开始配置本地 `.env`。DeepSeek 用于模型推理，使用网页搜索时另配 Tavily。真实运行会产生费用，请设置请求上限。[凭证和配置](docs/quickstart.md#可选真实研究)
-
-准备 `notes.md` 后，可以运行一个只读本地资料的受检工作流。
-
-```powershell
-.\.venv\Scripts\researchdesk.exe --doctor
-.\.venv\Scripts\python.exe -m researchdesk.workflow "仅复制 SQLite 主文件能否作为持续写入时的备份？" --local-only --document ./notes.md --max-model-calls 8 --max-provider-requests 0 --tool-retries 0
-```
-
-中断后用 `--resume` 加原工作流目录，资料、模型和预算随计划冻结。网页入口可通过 `python -m researchdesk.web --allow-live` 启用。请求预算按次数计算。运行诊断汇总已知 Token 和耗时，费用目前没有自动估算。[受检工作流、退出码和恢复命令](docs/checked-workflow.md)
+真实研究使用 DeepSeek，网页搜索另需 Tavily。请求次数可设上限，运行会产生费用。 [配置、命令与恢复](docs/quickstart.md#可选真实研究)
 
 ## 验证与边界
 
-- **工程验证。** Windows / Python 3.11 上的代码快照 `6e795a0` 通过 1,165 项离线测试和源码目录外的 wheel 安装检查。CI 归档 JUnit、故障实验和安装检查结果。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/47108604033) · [wheel 验收](docs/wheel-installation.md)
+- **工程验证。** Windows / Python 3.11 上，提交 `1b3acf6` 的全量离线回归、故障证据归档和 wheel 安装检查已通过。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/47327531070) · [wheel 验收](docs/wheel-installation.md)
 - **研究质量。** 现有真实案例能展示一份报告的证据、门槛和失败路径。独立人工验收仍待完成，现有样本还不足以判断策略是否普遍改善研究质量。 [评测集与阶段结果](docs/status-20261123-quality.md) · [评分与验收边界](docs/model-assessment-boundary.md)
 - **恢复范围。** 已完成的回执可以复用。部分未提交检查点的模型步骤可能重执行。外部写操作的恰好一次语义需要业务工具提供独立保证。 [模型响应与检查点间隙](docs/model-response-gap.md) · [评分落盘间隙](docs/workflow-verification-gap.md)
 
-仓库公开源码、固定资料与案例文档，原始运行和审阅材料保存在本地 `runs/`。其他复现命令、策略对照和交付包校验入口见[文档导航](docs/index.md)。
+仓库公开源码、固定资料与案例文档，原始运行和审阅材料保存在本地 `runs/`。
