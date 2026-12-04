@@ -43,7 +43,9 @@ def inputs(directory, *, revision=None):
             raise VerificationError("Revision selection requires an explicit repair revision.")
         state_text = (directory / "repair-state.json").read_text(encoding="utf-8")
         state = json.loads(state_text)
-        if state.get("version") != 1 or state.get("status") != "completed":
+        from .repair import REPAIR_STATE_VERSION
+
+        if state.get("version") not in {1, REPAIR_STATE_VERSION} or state.get("status") != "completed":
             raise VerificationError("Revision tracing requires a completed repair.")
         path = directory / "revisions" / f"{revision}.md"
         if not path.resolve().is_relative_to(directory.resolve()):

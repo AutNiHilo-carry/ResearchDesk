@@ -17,7 +17,7 @@ from .report_constraints import check_body, policy as body_policy, counting_inst
 from .recovery import run_graph
 from .storage import RunLock, RecoveryError, atomic_text
 from .verification import (ModelJudge, VerificationError, assess, digest, failure_diagnostics,
-                           load_run, prepare, split_units)
+                           factuality_check, load_run, prepare, split_units)
 
 REPAIR_PROMPT = """对上一份报告进行且仅进行一次证据绑定修订。
 保留原问题要求和已经有充分证据支持的关键事实，不能通过删除任务要求来提高分数。
@@ -88,6 +88,7 @@ def validate_body_limit(state, metadata, directory):
 
 VERIFICATION_TAIL_POLICY = 'repair-verification-tail-v1'
 FACT_RETENTION_POLICY = 'original-factual-lines-v1'
+REPAIR_STATE_VERSION = 2
 TAIL_FALLBACK_REASONS = {'insufficient_budget_for_repair_and_verification',
                          'repair_generation_stopped_for_verification_budget',
                          'candidate_output_truncated'}
@@ -180,7 +181,7 @@ def factual_lines(assessment):
             for row in assessment["units"] if row["factual"] or row["citations"]}
 
 
-def selection(original, candidate, *, fact_retention=False):
+def selection(original, candidate, *, fact_retention=False, guard_factuality=False):
     before, after = original["metrics"], candidate["metrics"]
     reasons = []
     if after["factual_units"] < 1 or after["citation_links"] < 1:
@@ -196,6 +197,11 @@ def selection(original, candidate, *, fact_retention=False):
         reasons.append("fewer_supported_units")
     if fact_retention and not factual_lines(original) <= factual_lines(candidate):
         reasons.append("original_factual_lines_changed")
+    if guard_factuality:
+        check = factuality_check(original, candidate)
+        reasons.extend(reason for reason in check["reasons"] if reason in {
+            "ambiguous_unchanged_units", "unchanged_unit_factuality_changed",
+        })
     if after["invalid_links"] or after["conflicted_units"]:
         reasons.append("invalid_or_conflicted_evidence")
     return dict(accepted=not reasons, reasons=reasons, review_required=True)
@@ -270,7 +276,7 @@ def fork_run(source, destination, *, budget_context=None, body_limit=None):
     if policy['version'] != 'off':
         metadata['budget_context_policy'] = policy
     atomic_text(destination / "run.json", json.dumps(metadata, ensure_ascii=False, indent=2))
-    state = dict(version=1, round_limit=1, rounds_used=0, checks_started=[], status="prepared",
+    state = dict(version=REPAIR_STATE_VERSION, round_limit=1, rounds_used=0, checks_started=[], status="prepared",
                  verification_tail_policy=VERIFICATION_TAIL_POLICY,
                  fact_retention_policy=FACT_RETENTION_POLICY,
                  original_report_sha256=digest(report), source_run_directory=str(source.resolve()),
@@ -292,7 +298,7 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
     with RunLock(destination):
         state_path = destination / "repair-state.json"
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        if (state.get("version") != 1 or state.get("round_limit") != 1
+        if (state.get("version") not in {1, REPAIR_STATE_VERSION} or state.get("round_limit") != 1
                 or state.get("rounds_used") not in {0, 1}):
             raise RecoveryError("Unsupported repair state.")
         if state.get('verification_tail_policy',VERIFICATION_TAIL_POLICY) != VERIFICATION_TAIL_POLICY:
@@ -467,7 +473,8 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                                         selected='original',review_required=True)
                     else:
                         after = check("candidate", content)
-                        decision = selection(before, after, fact_retention=retention_policy is not None)
+                        decision = selection(before, after, fact_retention=retention_policy is not None,
+                                             guard_factuality=state["version"] >= 2)
                         decision["selected"] = "candidate" if decision["accepted"] else "original"
                         state["candidate_metrics"] = after["metrics"]
                         if decision["accepted"]:

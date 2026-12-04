@@ -29,6 +29,7 @@ from .inspect_run import safe_event
 from .policy import ToolLimits
 from .recovery_bundle import COMPARISON_METRICS, EVIDENCE_APPENDIX, RECOVERY_CASES, write_checksums
 from .run_metrics import run_metrics_snapshot
+from .source_audit import ORIGIN_LABELS, citation_origins
 from .storage import RecoveryError, RunLock, atomic_text
 from .verification import digest, evidence_context, load_run, split_units
 
@@ -284,11 +285,8 @@ class Runs:
             result = workflow.get("result") or {}
             record["quality"] = dict(status=quality_status, phase=workflow.get("phase"),
                                      repair_rounds=result.get("repair_rounds"), human_review="pending")
-            receipt_path = job / "human-review.json"
-            if workflow.get("phase") == "done" and receipt_path.is_file():
-                receipt = read_json(receipt_path)
-                if receipt["report_sha256"] == result.get("selected_body_sha256"):
-                    record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
+            if workflow.get("phase") == "done":
+                attach_review_outcome(job, record, result.get("selected_body_sha256"))
         return record
 
     def report_directory(self, job, record):
@@ -317,6 +315,38 @@ class Runs:
                 if (run / "application.sqlite3").is_file():
                     return run
         return directory
+
+    def review_directory(self, job, record, verified_directory=None):
+        quality = record.get("quality", {})
+        if quality.get("phase") == "done" and record["status"] in {"completed", "needs_review"}:
+            return verified_directory or self.report_directory(job, record)
+        if quality.get("phase") != "repair" or quality.get("status") not in {
+            "budget_exhausted", "verification_outcome_uncertain",
+        } or record["status"] not in {"budget_exhausted", "needs_review"}:
+            return None
+
+        from .workflow import frozen_documents, owned_run, require_assessable, validate_manifest
+
+        directory = job / "workflow"
+        try:
+            state = read_json(directory / "workflow.json")
+            if (state.get("phase"), state.get("status")) != (quality["phase"], quality["status"]):
+                return None
+            plan = state["plan"]
+            frozen_documents(directory, plan)
+            source = owned_run(directory, "research", state["source_run_id"])
+            validate_manifest(read_json(source / "run.json"), plan)
+            require_assessable(source)
+            body, citations = read_completed_report(source)
+            published = (source / "report.md").read_text(encoding="utf-8")
+            if not published.startswith(body + "\n\n## Evidence Ledger\n"):
+                return None
+            check = summarize_citations(body, citations)
+            if not check["total"] or check["matched"] != check["total"]:
+                return None
+            return source
+        except (KeyError, ValueError, OSError, sqlite3.Error, HTTPException):
+            return None
 
     def history(self):
         with self.lock:
@@ -575,9 +605,10 @@ def read_completed_report(directory):
         location = source.get("location") or ""
         citations[eid] = dict(claim=item["claim"], snippet=item["snippet"],
             title=source.get("title"), location=Path(location).name if source.get("kind") == "local" else location)
-    for eid in dict.fromkeys(CITATION.findall(report)):
+    for eid, origin in citation_origins(directory, CITATION.findall(report), evidence, sources).items():
         if eid in citations:
             citations[eid]["integrity"] = evidence_context(eid, evidence, sources)["integrity"]
+            citations[eid]["source_origin"] = origin
     return report, citations
 
 
@@ -587,7 +618,8 @@ def report_with_evidence(report, citations):
         evidence = citations.get(evidence_id)
         if evidence is None:
             continue
-        source = "\n".join(filter(None, (evidence["title"], evidence["location"])))
+        origin = ORIGIN_LABELS.get(evidence.get("source_origin"))
+        source = "\n".join(filter(None, (evidence["title"], evidence["location"], origin)))
         excerpt = "\n\n".join(filter(None, (source, evidence["snippet"])))
         # Preserve source text literally even if it contains Markdown or HTML.
         blocks.append(f"### {evidence_id}\n\n{indent(excerpt, '    ')}")
@@ -662,6 +694,8 @@ def build_run_summary(record, directory, citation_check, job):
         "citation_check": citation_check,
         "recent_activity": activity,
         **({"quality": record["quality"]} if "quality" in record else {}),
+        **({"report_assurance": report_assurance(record, has_report=citation_check is not None)}
+           if record["mode"] in LIVE_MODES else {}),
     }
 
 
@@ -698,20 +732,57 @@ def independent_review_packet(directory):
     return packet, dict(task, evidence=evidence, sources=sources)
 
 
-def write_independent_review(archive, directory):
+def write_independent_review(archive, directory, *, verification_incomplete=False):
     from .review import blank_review, fingerprint, reading_guide
 
-    packet, _ = independent_review_packet(directory)
+    packet, reference = independent_review_packet(directory)
     packet_hash = fingerprint(packet)
     write_json_member(archive, "packet.json", dict(sha256=packet_hash, content=packet))
     write_json_member(archive, "review.json", blank_review(packet, packet_hash))
-    archive.writestr("reading.md", reading_guide(packet))
+    origins = citation_origins(directory, packet["tasks"][0]["evidence"],
+                               reference["evidence"], reference["sources"])
+    write_json_member(archive, "citation-provenance.json", {
+        "report_sha256": packet["report_sha256"], "sources_by_citation": origins,
+    })
+    reading = reading_guide(packet)
+    if origins:
+        reading += "\n\n## 引文来源类型\n\n" + "\n".join(
+            f"- {eid}：{ORIGIN_LABELS[origin]}" for eid, origin in origins.items()
+        ) + "\n"
+    if verification_incomplete:
+        reading = "> 待复核原稿。模型语义核查未完成。\n\n" + reading
+        write_json_member(archive, "review-status.json", {
+            "report_assurance": "review_only", "report_role": "original",
+            "semantic_verification": "incomplete",
+        })
+    archive.writestr("reading.md", reading)
 
 
-def require_reviewable(record):
-    if (record.get("quality", {}).get("phase") != "done"
-            or record["status"] not in {"completed", "needs_review"}):
-        raise HTTPException(409, "The checked report is not ready for independent review.")
+def attach_review_outcome(job, record, report_hash, review_directory=None):
+    path = job / "human-review.json"
+    if not report_hash or not path.is_file():
+        return
+    receipt = read_json(path)
+    if receipt["report_sha256"] != report_hash:
+        return
+    if review_directory is not None and record["quality"]["phase"] != "done":
+        from .review import fingerprint
+
+        try:
+            packet, _ = independent_review_packet(review_directory)
+        except (KeyError, ValueError, OSError, sqlite3.Error):
+            return
+        if receipt["packet_sha256"] != fingerprint(packet):
+            return
+    record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
+
+
+def report_assurance(record, *, has_report):
+    if not has_report:
+        return None
+    if "quality" in record:
+        return "model_support_passed" if record["status"] == "completed" else "review_only"
+    return "citation_integrity_only" if record["mode"] in LIVE_MODES else "fixture"
 
 
 def zip_download(archive, filename):
@@ -884,11 +955,13 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         record = runs.overview(job)
         directory = runs.report_directory(job, record)
         metrics, activity = read_run_observability(directory)
-        report, citations = None, {}
-        review_preview = (record["status"] == "needs_review" and record.get("quality", {}).get("phase") == "done")
-        if record["status"] == "completed" or review_preview:
-            report, citations = read_completed_report(directory)
+        review_directory = runs.review_directory(job, record, directory)
+        report_directory = directory if record["status"] == "completed" else review_directory
+        report, citations = read_completed_report(report_directory) if report_directory is not None else (None, {})
+        if review_directory is not None and report is not None:
+            attach_review_outcome(job, record, digest(report), review_directory)
         return dict(**record, report=report, evidence=citations, citation_check=summarize_citations(report, citations),
+                    report_assurance=report_assurance(record, has_report=report is not None), can_review=review_directory is not None,
                     activity=activity, metrics=metrics, recovery_demo_before=recovery_demo_before(record, job))
 
     @app.get("/api/runs/{run_id}/run-summary.json")
@@ -897,14 +970,17 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         record = runs.overview(job)
         directory = runs.report_directory(job, record)
         citation_check = None
-        if record["status"] == "completed":
+        preview = directory if record["status"] == "completed" else runs.review_directory(job, record, directory)
+        if preview is not None:
             try:
-                report, citations = read_completed_report(directory)
+                report, citations = read_completed_report(preview)
             except HTTPException as error:
                 if error.status_code != 409:
                     raise
             else:
                 citation_check = summarize_citations(report, citations)
+                if "quality" in record:
+                    attach_review_outcome(job, record, digest(report), preview)
         return JSONResponse(build_run_summary(record, directory, citation_check, job), headers={
             "Content-Disposition": f'attachment; filename="researchdesk-{run_id}-summary.json"',
             "Cache-Control": "no-store",
@@ -929,12 +1005,13 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
     def export_independent_review(run_id: str):
         job = runs.job(run_id)
         record = runs.overview(job)
-        require_reviewable(record)
-        directory = runs.report_directory(job, record)
+        directory = runs.review_directory(job, record)
+        if directory is None:
+            raise HTTPException(409, "The checked report is not ready for independent review.")
         archive = BytesIO()
         try:
             with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
-                write_independent_review(bundle, directory)
+                write_independent_review(bundle, directory, verification_incomplete=record["quality"]["phase"] != "done")
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             raise HTTPException(409, "The review packet could not be verified.") from error
         return zip_download(archive, f"researchdesk-{run_id}-review.zip")
@@ -946,8 +1023,9 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         job = runs.job(run_id)
         with runs.lock:
             record = runs.overview(job)
-            require_reviewable(record)
-            directory = runs.report_directory(job, record)
+            directory = runs.review_directory(job, record)
+            if directory is None:
+                raise HTTPException(409, "The checked report is not ready for independent review.")
             try:
                 packet, reference = independent_review_packet(directory)
                 packet_hash = fingerprint(packet)
@@ -970,7 +1048,8 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
                     save_json(path, receipt)
                 elif read_json(path) != receipt:
                     raise HTTPException(409, "A different human review is already recorded for this run.")
-            return runs.overview(job)
+            record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
+            return record
 
     @app.post("/api/runs/{run_id}/resume", status_code=202)
     def resume(run_id: str):

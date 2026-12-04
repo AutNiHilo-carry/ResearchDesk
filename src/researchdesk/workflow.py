@@ -13,7 +13,7 @@ from .policy import ToolLimits
 from .inspect_run import inspect_run, markdown as diagnostic_markdown
 from .ledger import now
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
-from .repair import FACT_RETENTION_POLICY, repair_run, selection
+from .repair import FACT_RETENTION_POLICY, REPAIR_STATE_VERSION, repair_run, selection
 from .report_policy import policy_spec
 from .search_context import policy_spec as search_context_spec,validate_spec as validate_search_context
 from .storage import RecoveryError, RunLock, atomic_text
@@ -157,7 +157,8 @@ def assemble(directory, state):
     original, _, _, source_meta = load_run(source)
     body, evidence, sources, metadata = load_run(candidate)
     repair = read_json(candidate / "repair-state.json")
-    if repair.get("status") != "completed" or repair.get("rounds_used") not in {0, 1}:
+    if (repair.get("version") not in {1, REPAIR_STATE_VERSION}
+            or repair.get("status") != "completed" or repair.get("rounds_used") not in {0, 1}):
         raise RecoveryError("Repair phase is not complete or exceeded its one-round limit.")
     for manifest in (source_meta, metadata):
         validate_manifest(manifest, state["plan"])
@@ -176,7 +177,8 @@ def assemble(directory, state):
     retention_policy = repair.get("fact_retention_policy")
     if retention_policy not in {None, FACT_RETENTION_POLICY}:
         raise RecoveryError("Unsupported repair fact retention policy.")
-    gate = selection(before, current, fact_retention=retention_policy is not None)
+    gate = selection(before, current, fact_retention=retention_policy is not None,
+                     guard_factuality=chosen == "candidate" and repair["version"] >= 2)
     if gate["accepted"] != repair["selection"]["accepted"]:
         raise RecoveryError("Saved selection disagrees with the recomputed support gate.")
     return dict(status="model_support_gate_passed" if gate["accepted"] else "needs_review",

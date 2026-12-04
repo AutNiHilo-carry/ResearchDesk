@@ -118,12 +118,14 @@ def test_cli_publication_repair(tmp_path, monkeypatch, scenario):
                 assert receipt["citation_structure"] == "passed"
                 return
             assert run["status"] == "completed" and len(requests) == len(judgments) == 1
+            assert run["report_assurance"] == "citation_integrity_only" and not run["can_review"]
             assert len(run["report"]) > 200 and receipt["body_constraints"] is None
             assert unknown not in run["report"]
             repair = {"request_state": "completed", "replacement_count": 1}
             assert run["metrics"]["citation_repair"] == repair
             summary = client.get(url + "/run-summary.json").json()
             assert summary["metrics"] == run["metrics"]
+            assert summary["report_assurance"] == "citation_integrity_only"
             assert run["metrics"]["model_calls"] == 2
             assert run["metrics"]["model_budget"] == {"limit": 3, "reserved": 3, "remaining": 0}
             download = client.get(url + "/report.zip")

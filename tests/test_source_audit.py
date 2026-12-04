@@ -1,4 +1,6 @@
+from io import BytesIO
 import json
+from zipfile import ZipFile
 import pytest
 from researchdesk.ledger import Ledger
 from researchdesk.source_audit import audit
@@ -33,6 +35,43 @@ def test_exact_receipt_is_required_and_read_is_non_mutating(run, tool, origin):
     assert result["semantic_assessment"] == "not_performed"
     assert ledger.store.conn.total_changes == changes
     assert (ledger.directory / "draft.md").read_bytes() == before
+
+
+@pytest.mark.parametrize(("tool", "expected"), [
+    (None, "unknown"), ("search_sources", "search_snippet"),
+    ("read_source", "extracted_body"), ("both", "both"),
+])
+def test_workbench_exports_observed_origin_without_changing_review_binding(run, tool, expected):
+    pytest.importorskip("fastapi")
+    from researchdesk import web
+    from researchdesk.review import fingerprint
+
+    ledger, source, evidence = run
+    (ledger.directory / "run.json").write_text(json.dumps({
+        "status": "completed", "question": "Explain the source.",
+    }), encoding="utf-8")
+    packet, _ = web.independent_review_packet(ledger.directory)
+    if tool in {"search_sources", "both"}:
+        receipt(ledger, "search_sources", {"sources": [source]})
+    if tool in {"read_source", "both"}:
+        receipt(ledger, "read_source", source)
+    if tool is None:
+        receipt(ledger, "search_sources", {"sources": [{"id": source["id"], "preview": "Saved"}]})
+
+    report, citations = web.read_completed_report(ledger.directory)
+    eid = evidence["id"]
+    assert citations[eid]["source_origin"] == expected
+    label = web.ORIGIN_LABELS[expected]
+    assert label in web.report_with_evidence(report, citations)
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        web.write_independent_review(archive, ledger.directory)
+    with ZipFile(buffer) as archive:
+        assert json.loads(archive.read("packet.json")) == {"sha256": fingerprint(packet), "content": packet}
+        assert json.loads(archive.read("citation-provenance.json")) == {
+            "report_sha256": packet["report_sha256"], "sources_by_citation": {eid: expected},
+        }
+        assert label in archive.read("reading.md").decode()
 
 
 def test_identical_snapshot_from_both_tools_is_ambiguous(run):

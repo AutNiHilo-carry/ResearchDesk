@@ -84,7 +84,7 @@ def repair_fixture(checker, calls):
     return repair
 
 
-@pytest.mark.parametrize("scenario", ["supported", "unsupported", "interrupted"])
+@pytest.mark.parametrize("scenario", ["supported", "unsupported", "interrupted", "budget", "uncertain", "unchecked"])
 def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scenario):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
@@ -95,7 +95,17 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
     monkeypatch.setenv("DEEPSEEK_MODEL", "fixture")
     monkeypatch.setattr(cli, "load_dotenv", lambda: None)
     runs, repairs = [], []
-    checker = Checker("unsupported" if scenario == "unsupported" else "supported")
+
+    class UncertainChecker(Checker):
+        def __call__(self, payload):
+            self.calls += 1
+            raise RuntimeError("Fixture verification outcome not saved")
+
+    checker = UncertainChecker() if scenario == "uncertain" else Checker(
+        "unsupported" if scenario == "unsupported" else "supported",
+    )
+    blocked = scenario in {"budget", "uncertain"}
+    model_limit = 1 if scenario == "budget" else 4
 
     def graph(ledger, *_args, **_kwargs):
         runs.append(ledger.directory.name)
@@ -117,8 +127,9 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         assert 'id="upload-independent-review"' in client.get("/").text
         assert client.post("/api/runs", json={"checked_workflow": True}).status_code == 422
         body = {"mode": "local", "question": "Does it support audit logs?", "notes": "Audit logs are supported.",
-                "checked_workflow": True, "max_model_calls": 4}
-        assert client.post("/api/runs", json=dict(body, repair_unknown_citations=True)).status_code == 422
+                "checked_workflow": scenario != "unchecked", "max_model_calls": model_limit}
+        if body["checked_workflow"]:
+            assert client.post("/api/runs", json=dict(body, repair_unknown_citations=True)).status_code == 422
         started = client.post("/api/runs", json=body)
         assert started.status_code == 202
         run_id = started.json()["id"]
@@ -133,21 +144,55 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         result = client.get(url)
         assert result.status_code == 200
         detail = result.json()
-        assert detail["model_limit"] == 4 and detail["quality"]["human_review"] == "pending"
+        if scenario == "unchecked":
+            assert detail["report"] and detail["status"] == "completed"
+            assert detail["report_assurance"] == "citation_integrity_only" and not detail["can_review"]
+            assert client.get(url + "/report.zip").status_code == 200
+            assert client.get(url + "/review.zip").status_code == 409
+            assert not repairs and checker.calls == 0
+            return
+        assert detail["model_limit"] == model_limit and detail["quality"]["human_review"] == "pending"
+        assert detail["can_review"] and detail["report"]
         root = tmp_path / "jobs" / run_id / "workflow"
         workflow_state = json.loads((root / "workflow.json").read_text(encoding="utf-8"))
         assert workflow_state["plan"]["disable_generation_thinking"] is True
         for category, field in (("research", "source_run_id"), ("candidate", "candidate_run_id")):
             manifest = json.loads((root / category / workflow_state[field] / "run.json").read_text(encoding="utf-8"))
             assert manifest["model_settings"]["thinking"] == "disabled"
-        assert client.get(url + "/run-summary.json").json()["quality"] == detail["quality"]
+        summary = client.get(url + "/run-summary.json").json()
+        assert summary["quality"] == detail["quality"]
+        assert summary["report_assurance"] == detail["report_assurance"]
+        if blocked:
+            original_dir = root / "research" / workflow_state["source_run_id"]
+            assert detail["report"] == (original_dir / "draft.md").read_text(encoding="utf-8")
+            assert summary["citation_check"] == detail["citation_check"]
+            assert detail["report_assurance"] == "review_only"
+            assert not detail["can_resume"] and not detail["can_stop"]
+            count = 1 if scenario == "budget" else 2
+            assert detail["metrics"]["model_budget"] == {
+                "limit": model_limit, "reserved": count, "remaining": model_limit - count,
+            }
         exported = client.get(url + "/review.zip")
         assert exported.status_code == 200 and exported.headers["cache-control"] == "no-store"
         with ZipFile(BytesIO(exported.content)) as review:
-            assert set(review.namelist()) == {"packet.json", "review.json", "reading.md"}
+            names = {"packet.json", "review.json", "reading.md", "citation-provenance.json"}
+            if blocked:
+                names.add("review-status.json")
+                assert json.loads(review.read("review-status.json")) == {
+                    "report_assurance": "review_only", "report_role": "original",
+                    "semantic_verification": "incomplete",
+                }
+            assert set(review.namelist()) == names
             packet = json.loads(review.read("packet.json"))
             content = packet["content"]
             assert packet["sha256"] == fingerprint(content)
+            provenance = json.loads(review.read("citation-provenance.json"))
+            evidence_id, = content["tasks"][0]["evidence"]
+            assert detail["evidence"][evidence_id]["source_origin"] == "local_document"
+            assert provenance == {
+                "report_sha256": content["report_sha256"],
+                "sources_by_citation": {evidence_id: "local_document"},
+            }
             assert json.loads(review.read("review.json")) == blank_review(content, packet["sha256"])
             task, = content["tasks"]
             assert task["report"] == detail["report"] and content["report_sha256"] == digest(detail["report"])
@@ -155,6 +200,8 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             source, = task["sources"].values()
             assert source["location"] == "01-notes.md" and source["content"] == body["notes"]
             reading = review.read("reading.md").decode()
+            if blocked:
+                assert "模型语义核查未完成" in reading
             assert body["notes"] in reading and str(tmp_path) not in reading
             assert b"model_support_gate_passed" not in review.read("packet.json")
             submission = json.loads(review.read("review.json"))
@@ -182,11 +229,25 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         assert client.post(url + "/review", json=submission).json()["quality"] == quality
         assert client.post(url + "/review", json=dict(submission, reviewer="Different")).status_code == 409
         report = client.get(url + "/report.zip")
-        if scenario == "unsupported":
+        if blocked:
+            expected = "budget_exhausted" if scenario == "budget" else "verification_outcome_uncertain"
+            assert detail["quality"]["status"] == expected and detail["quality"]["phase"] == "repair"
+            assert report.status_code == 409
+            assert checker.calls == (0 if scenario == "budget" else 1)
+            assert client.get(url).json()["metrics"] == detail["metrics"]
+            assert client.get(url).json()["report_assurance"] == "review_only"
+            assert client.get(url).json()["quality"] == quality
+            (original_dir / "report.md").write_text("Invalid original report.", encoding="utf-8")
+            unusable = client.get(url).json()
+            assert unusable["report"] is None and not unusable["can_review"]
+            assert client.get(url + "/review.zip").status_code == 409
+        elif scenario == "unsupported":
+            assert detail["report_assurance"] == "review_only"
             assert detail["status"] == detail["quality"]["status"] == "needs_review"
             assert detail["quality"]["repair_rounds"] == 1 and checker.calls == 2
             assert "Audit logs" in detail["report"] and report.status_code == 409
         else:
+            assert detail["report_assurance"] == "model_support_passed"
             assert detail["status"] == "completed" and detail["quality"]["status"] == "model_support_gate_passed"
             assert detail["quality"]["repair_rounds"] == 0 and checker.calls == 1
             assert "Audit logs" in detail["report"] and report.status_code == 200
@@ -239,8 +300,11 @@ def test_offline_result_checks_fallback_to_original_without_rewriting_state(work
 
 
 @pytest.mark.parametrize("candidate_label, status, exit_code", [
-    ("supported", "passed", 0), ("not_applicable", "review_required", 3),
+    ("supported", "passed", 0),
+    ("legacy_not_applicable", "review_required", 3),
     ("unmatched", "unknown", 3),
+    ("not_applicable", "not_applicable", 3),
+    ("ambiguous", "not_applicable", 3),
     ("rewritten", "not_applicable", 3),
 ])
 def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
@@ -253,7 +317,7 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
             first = result["units"][0]
             if self.calls == 1:
                 first["links"][0]["verdict"] = "unsupported"
-            elif candidate_label == "not_applicable":
+            elif candidate_label in {"not_applicable", "legacy_not_applicable"}:
                 first["factual"] = False
                 first["links"][0]["verdict"] = "not_applicable"
             return result
@@ -262,20 +326,34 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
         def graph(ledger, *args, **kwargs):
             evidence_id = next(iter(ledger.evidence))
             text = "A different line." if candidate_label in {"unmatched", "rewritten"} else "A fact."
-            return {"messages": [AIMessage(content=f"{text}[{evidence_id}]\nAnother line.[{evidence_id}]")]}
-        if candidate_label == "unmatched" and not resume:
+            lead = f"{text}[{evidence_id}]"
+            lines = [lead, f"Another line.[{evidence_id}]"]
+            if candidate_label == "ambiguous":
+                lines.insert(0, lead)
+            return {"messages": [AIMessage(content="\n".join(lines))]}
+        if candidate_label in {"unmatched", "legacy_not_applicable"} and not resume:
             fork_run(source, destination)
             state_path = destination / "repair-state.json"
             historical = json.loads(state_path.read_bytes())
-            historical.pop("fact_retention_policy")
+            historical["version"] = 1
+            if candidate_label == "unmatched":
+                historical.pop("fact_retention_policy")
             atomic_text(state_path, json.dumps(historical))
             resume = True
         return repair_run(source, destination, checker=ChangingChecker(), graph_runner=graph, resume=resume)
 
     state = run_workflow(root, research_runner=research, repair_runner=repair)
-    if candidate_label == "rewritten":
+    rejected = {
+        "rewritten": "original_factual_lines_changed",
+        "not_applicable": "unchanged_unit_factuality_changed",
+        "ambiguous": "ambiguous_unchanged_units",
+    }.get(candidate_label)
+    if rejected:
         assert state["status"] == "needs_review" and state["result"]["selected"] == "original"
-        assert state["result"]["repair_selection"]["reasons"] == ["original_factual_lines_changed"]
+        assert state["result"]["repair_selection"]["reasons"] == [rejected]
+        candidate_root = root / "candidate" / state["candidate_run_id"]
+        assert (candidate_root / "revisions" / "candidate-quality.json").is_file()
+        assert run_workflow(root, research_runner=research, repair_runner=repair) == state
     else:
         assert state["status"] == "model_support_gate_passed" and state["result"]["selected"] == "candidate"
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -291,8 +369,8 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
     gate = json.loads((output / "gate.json").read_bytes())
     assert gate["status"] == ("passed" if exit_code == 0 else "review_required")
     assert gate["factuality_gate"]["status"] == status
-    assert gate["model_support_gate"]["accepted"] == (candidate_label != "rewritten")
-    if candidate_label != "rewritten":
+    assert gate["model_support_gate"]["accepted"] == (rejected is None)
+    if rejected is None:
         assert gate["factuality_gate"]["matched_units"] == (0 if status == "unknown" else 1)
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert orchestration.main() == 1  # Existing results cannot be overwritten.

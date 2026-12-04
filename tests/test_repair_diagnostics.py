@@ -200,7 +200,9 @@ def test_factuality_gate_flags_an_apparent_gain_from_excluding_an_unchanged_fact
     directory = tmp_path / 'repair'
     saved = repair.repair_run(source, directory, feedback_rows=feedback, checker=labels,
         graph_runner=lambda *a, **k: dict(messages=[AIMessage(content=revised)]))
-    assert saved['selection']['accepted'] and saved['selection']['selected'] == 'candidate'
+    assert not saved['selection']['accepted'] and saved['selection']['selected'] == 'original'
+    assert saved['selection']['reasons'] == ['unchanged_unit_factuality_changed']
+    assert (directory / 'report.md').read_bytes() == (source / 'report.md').read_bytes()
     before = snapshot(directory)
     monkeypatch.setattr(repair, 'ModelJudge', lambda *a, **k: pytest.fail('No API calls'))
     output = tmp_path / 'diagnostic'

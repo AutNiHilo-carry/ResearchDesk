@@ -82,8 +82,7 @@ function syncRunActions() {
   const runPath = latest ? "/api/runs/" + encodeURIComponent(latest.id) : null;
   syncDownload("download-summary", runPath && runPath + "/run-summary.json");
   syncDownload("download-report", latest?.status === "completed" && latest.report ? runPath + "/report.zip" : null);
-  const reviewable = latest?.quality?.phase === "done" && latest.report &&
-    ["completed", "needs_review"].includes(latest.status);
+  const reviewable = latest?.can_review && latest.report;
   syncDownload("download-independent-review", reviewable ? runPath + "/review.zip" : null);
   const uploadReview = byId("upload-independent-review");
   uploadReview.hidden = !reviewable || latest.quality.human_review === "recorded";
@@ -163,7 +162,7 @@ function renderHistory() {
     title.textContent = run.question;
     const meta = document.createElement("span");
     meta.className = "history-meta";
-    meta.textContent = `${modes[run.mode]} · ${states[run.status]}`;
+    meta.textContent = `${modes[run.mode]} · ${runStatusLabel(run)}`;
     button.append(title, meta);
     const created = new Date(run.created_at);
     if (Number.isFinite(created.getTime())) {
@@ -196,7 +195,16 @@ function showEvidence(id, evidence, button) {
   title.textContent = evidence?.title || "来源摘录";
   byId("evidence-integrity").textContent = button.dataset.issue
     ? citationIssues[button.dataset.issue]
-    : "摘录与来源原文匹配";
+    : "摘录与保存的来源快照匹配";
+  const origin = byId("source-origin");
+  origin.hidden = !evidence;
+  origin.textContent = {
+    local_document: "本地资料",
+    search_snippet: "搜索结果片段",
+    extracted_body: "网页正文抽取快照",
+    both: "搜索和正文抽取均返回同一快照",
+    unknown: "来源类型未确认",
+  }[evidence?.source_origin] || "来源类型未确认";
   const snippet = byId("snippet");
   snippet.hidden = !evidence;
   snippet.textContent = evidence?.snippet || "";
@@ -382,6 +390,13 @@ async function startRecoverySuite(resume = false) {
   }
 }
 
+function runStatusLabel(run) {
+  if (run.status === "completed" && ["local", "web"].includes(run.mode)) {
+    return run.quality ? "模型证据门槛通过" : "已生成";
+  }
+  return states[run.status];
+}
+
 function renderOutcome(run) {
   const panel = byId("run-outcome");
   panel.hidden = !["failed", "interrupted", "budget_exhausted", "needs_review"].includes(run.status);
@@ -394,10 +409,17 @@ function renderOutcome(run) {
       : "运行已中断。";
     reason += run.can_resume ? "可从已保存的状态继续。" : "当前无可用的网页恢复入口。";
   } else if (run.status === "budget_exhausted") {
-    reason = "已达到模型调用上限。";
+    reason = run.report_assurance === "review_only"
+      ? "模型额度已用完，语义核查未完成。原稿仍可预览并提交人工复核。"
+      : "已达到模型调用上限。";
   } else if (run.status === "needs_review") {
-    reason = run.quality ? "整篇引用未通过模型核查。报告保留为待复核稿。"
-      : "引用修订尚未核实。草稿已保留，报告未发布。";
+    if (run.quality?.status === "verification_outcome_uncertain") {
+      reason = "没有可复用的模型验证结果，已停止自动重发。";
+      if (run.can_review) reason += "可复核已保存的原稿。";
+    } else {
+      reason = run.quality ? "报告保留为待复核稿，未通过模型证据门槛。"
+        : "引用修订尚未核实。草稿已保留，报告未发布。";
+    }
   } else if (run.exit_code === 2) {
     reason = "启动时未通过配置或参数检查。";
   } else if (run.error_type === "CitationValidationError") {
@@ -420,7 +442,7 @@ function renderRun(run) {
   latest = run;
   byId("run-id").textContent = run.id;
   byId("run-title").textContent = run.question;
-  byId("run-status").textContent = states[run.status];
+  byId("run-status").textContent = runStatusLabel(run);
   byId("run-status").dataset.state = run.status;
   byId("stop").hidden = !run.can_stop;
   byId("resume").hidden = !run.can_resume;
@@ -485,8 +507,11 @@ function renderRun(run) {
   renderActivity(run);
   const quality = run.quality;
   const qualityResult = byId("quality-workflow-result");
-  qualityResult.hidden = !quality;
-  byId("report-heading").textContent = quality && run.status === "needs_review" ? "待复核稿" : "研究报告";
+  const integrityOnly = run.report_assurance === "citation_integrity_only";
+  qualityResult.hidden = !quality && !integrityOnly;
+  byId("report-heading").textContent = run.report_assurance === "review_only" ? "待复核稿"
+    : integrityOnly ? "已生成报告" : "研究报告";
+  if (integrityOnly) qualityResult.textContent = "已生成 · 整篇报告未经语义核查";
   if (quality) {
     const labels = {
       model_support_gate_passed: "模型证据门槛通过",
@@ -504,7 +529,7 @@ function renderRun(run) {
       qualityResult.textContent += quality.human_review_result.business_passed
         ? " · 已记录人工复核，业务要求通过"
         : " · 已记录人工复核，业务要求未全通过";
-    } else if (quality.phase === "done") {
+    } else if (run.can_review) {
       qualityResult.textContent += " · 人工复核待记录";
     }
   }

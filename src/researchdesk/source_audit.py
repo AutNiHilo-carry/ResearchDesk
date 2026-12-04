@@ -2,25 +2,21 @@
 import argparse
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from .verification import CITATION, digest, evidence_context
 
 
-def audit(directory):
-    directory = Path(directory).resolve()
-    draft = directory / "draft.md"
-    body = (draft if draft.is_file() else directory / "report.md").read_text(encoding="utf-8")
-    body = body.split("\n## Evidence Ledger\n", 1)[0]
-    # A single transaction binds the records and dispatch receipts to one snapshot.
-    with sqlite3.connect((directory / "application.sqlite3").as_uri() + "?mode=ro", uri=True) as conn:
-        conn.execute("BEGIN")
-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
-            raise ValueError("Unsupported recovery database version")
-        sources = {row["id"]: row for (raw,) in conn.execute("SELECT payload FROM records WHERE kind='sources'")
-                   for row in [json.loads(raw)]}
-        evidence = {row["id"]: row for (raw,) in conn.execute("SELECT payload FROM records WHERE kind='evidence'")
-                    for row in [json.loads(raw)]}
-        receipts = list(conn.execute("SELECT tool,result FROM dispatches WHERE result IS NOT NULL"))
+ORIGIN_LABELS = {
+    "local_document": "本地资料",
+    "search_snippet": "搜索结果片段",
+    "extracted_body": "网页正文抽取快照",
+    "both": "搜索和正文抽取均返回同一快照",
+    "unknown": "来源类型未确认",
+}
+
+
+def match_source_receipts(sources, receipts):
     origins = {}
     for tool, raw in receipts:
         if tool not in {"search_sources", "read_source"}:
@@ -44,13 +40,72 @@ def audit(directory):
                     or row.get("location") != source["location"] or row["content"] != source["content"]):
                 continue
             origins.setdefault(sid, set()).add(tool)
+    return origins
+
+
+def observed_origin(tools):
+    if len(tools) == 2:
+        return "both"
+    if "read_source" in tools:
+        return "extracted_body"
+    if "search_sources" in tools:
+        return "search_snippet"
+    return "unknown"
+
+
+def citation_origins(directory, citations, evidence, sources):
+    """Label audited origins for an already loaded report and its exact snapshots."""
+    valid_sources = {}
+    labels = dict.fromkeys(citations, "unknown")
+    for eid in labels:
+        if evidence_context(eid, evidence, sources)["integrity"] != "valid":
+            continue
+        source = sources[evidence[eid]["source_id"]]
+        if source["kind"] == "local":
+            labels[eid] = "local_document"
+        elif source["kind"] == "web":
+            valid_sources[eid] = source
+    if not valid_sources:
+        return labels
+    database = (directory / "application.sqlite3").resolve()
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+                return labels
+            receipts = list(conn.execute(
+                "SELECT tool,result FROM dispatches WHERE result IS NOT NULL "
+                "AND tool IN ('search_sources','read_source')"
+            ))
+        origins = match_source_receipts({s["id"]: s for s in valid_sources.values()}, receipts)
+    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+        return labels
+    for eid, source in valid_sources.items():
+        labels[eid] = observed_origin(origins.get(source["id"], ()))
+    return labels
+
+
+def audit(directory):
+    directory = Path(directory).resolve()
+    draft = directory / "draft.md"
+    body = (draft if draft.is_file() else directory / "report.md").read_text(encoding="utf-8")
+    body = body.split("\n## Evidence Ledger\n", 1)[0]
+    # A single transaction binds the records and dispatch receipts to one snapshot.
+    with closing(sqlite3.connect((directory / "application.sqlite3").as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise ValueError("Unsupported recovery database version")
+        sources = {row["id"]: row for (raw,) in conn.execute("SELECT payload FROM records WHERE kind='sources'")
+                   for row in [json.loads(raw)]}
+        evidence = {row["id"]: row for (raw,) in conn.execute("SELECT payload FROM records WHERE kind='evidence'")
+                    for row in [json.loads(raw)]}
+        receipts = list(conn.execute("SELECT tool,result FROM dispatches WHERE result IS NOT NULL"))
+    origins = match_source_receipts(sources, receipts)
     rows = []
     for eid in sorted(set(CITATION.findall(body))):
         context = evidence_context(eid, evidence, sources)
         sid = evidence.get(eid, {}).get("source_id")
         tools = sorted(origins.get(sid, set())) if context["integrity"] == "valid" else []
-        origin = ("both" if len(tools) == 2 else "extracted_body" if tools == ["read_source"]
-                  else "search_snippet" if tools == ["search_sources"] else "unknown")
+        origin = observed_origin(tools)
         rows.append(dict(evidence_id=eid, source_id=sid, integrity=context["integrity"],
                          location=context.get("location"), observed_origin=origin, matching_tools=tools))
     return dict(version="citation-provenance-v1", body_sha256=digest(body), citations=rows,
