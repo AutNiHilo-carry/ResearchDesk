@@ -84,7 +84,8 @@ def repair_fixture(checker, calls):
     return repair
 
 
-@pytest.mark.parametrize("scenario", ["supported", "unsupported", "interrupted", "budget", "uncertain", "unchecked"])
+@pytest.mark.parametrize("scenario", ["supported", "unsupported", "interrupted", "budget", "uncertain", "unchecked",
+                                     "too_many_lines", "too_many_chars"])
 def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scenario):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
@@ -104,7 +105,8 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
     checker = UncertainChecker() if scenario == "uncertain" else Checker(
         "unsupported" if scenario == "unsupported" else "supported",
     )
-    blocked = scenario in {"budget", "uncertain"}
+    oversized = scenario in {"too_many_lines", "too_many_chars"}
+    blocked = scenario in {"budget", "uncertain"} or oversized
     model_limit = 1 if scenario == "budget" else 4
 
     def graph(ledger, *_args, **_kwargs):
@@ -116,7 +118,12 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         budget = model_budget_for(ledger)
         budget.admit("fixture-research", "generation")
         budget.finish("fixture-research", "completed", checker.usage)
-        return {"messages": [AIMessage(content=f"Audit logs are supported.[{evidence['id']}]")]}
+        line = f"Audit logs are supported.[{evidence['id']}]"
+        if scenario == "too_many_lines":
+            line = "\n".join(f"{number}. {line}" for number in range(61))
+        if scenario == "too_many_chars":
+            line += "x" * 60000
+        return {"messages": [AIMessage(content=line)]}
 
     monkeypatch.setattr(recovery, "run_graph", graph)
     monkeypatch.setattr(orchestration, "run_workflow", lambda directory: run_workflow(
@@ -168,7 +175,7 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             assert summary["citation_check"] == detail["citation_check"]
             assert detail["report_assurance"] == "review_only"
             assert not detail["can_resume"] and not detail["can_stop"]
-            count = 1 if scenario == "budget" else 2
+            count = 1 if scenario == "budget" or oversized else 2
             assert detail["metrics"]["model_budget"] == {
                 "limit": model_limit, "reserved": count, "remaining": model_limit - count,
             }
@@ -195,6 +202,8 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             }
             assert json.loads(review.read("review.json")) == blank_review(content, packet["sha256"])
             task, = content["tasks"]
+            if oversized:
+                assert len(task["units"]) == (61 if scenario == "too_many_lines" else 1)
             assert task["report"] == detail["report"] and content["report_sha256"] == digest(detail["report"])
             assert task["question"] == body["question"]
             source, = task["sources"].values()
@@ -213,8 +222,12 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             for link in unit["links"]:
                 link.update(verdict="supported", reason="The cited notes support the claim.")
         for criterion in form_task["criteria"]:
-            criterion.update(passed=True, report_quote=task["units"][0]["text"], reason="Fixture approval.")
+            criterion.update(passed=True, report_quote="Audit logs are supported.", reason="Fixture approval.")
         assert client.post(url + "/review", json=dict(submission, packet_sha256="0" * 64)).status_code == 422
+        if scenario == "too_many_lines":
+            removed = form_task["units"].pop()
+            assert client.post(url + "/review", json=submission).status_code == 422
+            form_task["units"].append(removed)
         original_state = (root / "workflow.json").read_bytes()
         accepted = client.post(url + "/review", json=submission)
         assert accepted.status_code == 200
@@ -230,10 +243,11 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
         assert client.post(url + "/review", json=dict(submission, reviewer="Different")).status_code == 409
         report = client.get(url + "/report.zip")
         if blocked:
-            expected = "budget_exhausted" if scenario == "budget" else "verification_outcome_uncertain"
+            expected = {"budget": "budget_exhausted", "uncertain": "verification_outcome_uncertain"}
+            expected = expected.get(scenario, "verification_input_too_large")
             assert detail["quality"]["status"] == expected and detail["quality"]["phase"] == "repair"
             assert report.status_code == 409
-            assert checker.calls == (0 if scenario == "budget" else 1)
+            assert checker.calls == (0 if scenario == "budget" or oversized else 1)
             assert client.get(url).json()["metrics"] == detail["metrics"]
             assert client.get(url).json()["report_assurance"] == "review_only"
             assert client.get(url).json()["quality"] == quality
@@ -302,6 +316,9 @@ def test_offline_result_checks_fallback_to_original_without_rewriting_state(work
 @pytest.mark.parametrize("candidate_label, status, exit_code", [
     ("supported", "passed", 0),
     ("legacy_not_applicable", "review_required", 3),
+    ("replacement_supported", "passed", 0),
+    ("replacement_not_applicable", "not_applicable", 3),
+    ("v2_replacement_not_applicable", "unknown", 3),
     ("unmatched", "unknown", 3),
     ("not_applicable", "not_applicable", 3),
     ("ambiguous", "not_applicable", 3),
@@ -317,7 +334,7 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
             first = result["units"][0]
             if self.calls == 1:
                 first["links"][0]["verdict"] = "unsupported"
-            elif candidate_label in {"not_applicable", "legacy_not_applicable"}:
+            elif candidate_label.endswith("not_applicable"):
                 first["factual"] = False
                 first["links"][0]["verdict"] = "not_applicable"
             return result
@@ -326,16 +343,21 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
         def graph(ledger, *args, **kwargs):
             evidence_id = next(iter(ledger.evidence))
             text = "A different line." if candidate_label in {"unmatched", "rewritten"} else "A fact."
-            lead = f"{text}[{evidence_id}]"
+            lead_evidence = evidence_id
+            if "replacement" in candidate_label:
+                document, = ledger.sources.values()
+                lead_evidence = ledger.add_evidence("Replacement citation", document["id"], "A fact.")["id"]
+                assert lead_evidence != evidence_id
+            lead = f"{text}[{lead_evidence}]"
             lines = [lead, f"Another line.[{evidence_id}]"]
             if candidate_label == "ambiguous":
                 lines.insert(0, lead)
             return {"messages": [AIMessage(content="\n".join(lines))]}
-        if candidate_label in {"unmatched", "legacy_not_applicable"} and not resume:
+        if candidate_label in {"unmatched", "legacy_not_applicable", "v2_replacement_not_applicable"} and not resume:
             fork_run(source, destination)
             state_path = destination / "repair-state.json"
             historical = json.loads(state_path.read_bytes())
-            historical["version"] = 1
+            historical["version"] = 2 if candidate_label.startswith("v2_") else 1
             if candidate_label == "unmatched":
                 historical.pop("fact_retention_policy")
             atomic_text(state_path, json.dumps(historical))
@@ -346,13 +368,25 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
     rejected = {
         "rewritten": "original_factual_lines_changed",
         "not_applicable": "unchanged_unit_factuality_changed",
+        "replacement_not_applicable": "unchanged_unit_factuality_changed",
         "ambiguous": "ambiguous_unchanged_units",
     }.get(candidate_label)
     if rejected:
         assert state["status"] == "needs_review" and state["result"]["selected"] == "original"
         assert state["result"]["repair_selection"]["reasons"] == [rejected]
         candidate_root = root / "candidate" / state["candidate_run_id"]
-        assert (candidate_root / "revisions" / "candidate-quality.json").is_file()
+        scored_path = candidate_root / "revisions" / "candidate-quality.json"
+        assert scored_path.is_file()
+        if candidate_label == "replacement_not_applicable":
+            from researchdesk.repair_diagnostics import diagnose
+
+            quality = json.loads(scored_path.read_bytes())["result"]["metrics"]
+            assert quality["evidence_coverage"] == 1 and quality["factual_units"] == 1
+            diagnostic = diagnose(candidate_root)["factuality_check"]
+            assert diagnostic["scope"] == "text_without_citation_markers"
+            assert diagnostic["status"] == "review_required"
+            assert diagnostic["changes"][0]["original_factual"] is True
+            assert diagnostic["changes"][0]["candidate_factual"] is False
         assert run_workflow(root, research_runner=research, repair_runner=repair) == state
     else:
         assert state["status"] == "model_support_gate_passed" and state["result"]["selected"] == "candidate"
@@ -371,7 +405,8 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
     assert gate["factuality_gate"]["status"] == status
     assert gate["model_support_gate"]["accepted"] == (rejected is None)
     if rejected is None:
-        assert gate["factuality_gate"]["matched_units"] == (0 if status == "unknown" else 1)
+        matched = 0 if candidate_label in {"unmatched", "v2_replacement_not_applicable"} else 1
+        assert gate["factuality_gate"]["matched_units"] == matched
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert orchestration.main() == 1  # Existing results cannot be overwritten.
 

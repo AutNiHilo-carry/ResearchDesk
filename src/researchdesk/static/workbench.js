@@ -413,7 +413,10 @@ function renderOutcome(run) {
       ? "模型额度已用完，语义核查未完成。原稿仍可预览并提交人工复核。"
       : "已达到模型调用上限。";
   } else if (run.status === "needs_review") {
-    if (run.quality?.status === "verification_outcome_uncertain") {
+    if (run.quality?.status === "verification_input_too_large") {
+      reason = "报告超出自动语义核查的输入上限。";
+      if (run.can_review) reason += "可预览原稿并导出人工复核包。";
+    } else if (run.quality?.status === "verification_outcome_uncertain") {
       reason = "没有可复用的模型验证结果，已停止自动重发。";
       if (run.can_review) reason += "可复核已保存的原稿。";
     } else {
@@ -517,6 +520,7 @@ function renderRun(run) {
       model_support_gate_passed: "模型证据门槛通过",
       needs_review: "模型证据门槛未通过",
       verification_outcome_uncertain: "没有可复用的验证结果，待人工复核",
+      verification_input_too_large: "超出自动核查上限，待人工复核",
       research_running: "正在研究",
       repair_running: "正在核查引文并执行必要修订",
       repair_completed: "正在核对验证结果",

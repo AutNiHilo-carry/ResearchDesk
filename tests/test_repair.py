@@ -175,6 +175,33 @@ def test_repair_keeps_original_when_fact_is_dropped_or_generation_is_truncated(
     assert checker.calls == checker_calls
 
 
+def test_changing_citations_does_not_remove_an_uncovered_fact_from_the_denominator(source_run, tmp_path):
+    source, sid, eid, _, feedback = source_run
+
+    class ReclassifyingChecker(Checker):
+        def __call__(self, payload):
+            result = super().__call__(payload)
+            changed = result["units"][1]
+            changed["factual"] = False
+            changed["links"][0]["verdict"] = "not_applicable"
+            return result
+
+    def graph(ledger, *args, **kwargs):
+        replacement = ledger.add_evidence("A second reference", sid, "事实A。")
+        return {"messages": [AIMessage(content=f"事实A。[{eid}]\n事实B。[{replacement['id']}]")]}
+
+    destination = tmp_path / "candidate"
+    checker = ReclassifyingChecker()
+    state = repair_run(source, destination, feedback_rows=feedback, checker=checker, graph_runner=graph)
+    before, after = state["original_metrics"], state["candidate_metrics"]
+    assert (before["covered_units"], before["factual_units"]) == (1, 2)
+    assert (after["covered_units"], after["factual_units"]) == (1, 1)
+    assert state["selection"]["selected"] == "original"
+    assert state["selection"]["reasons"] == ["unchanged_unit_factuality_changed"]
+    assert (destination / "report.md").read_bytes() == (source / "report.md").read_bytes()
+    assert checker.calls == 1
+
+
 def test_uncertain_checker_result_is_not_automatically_retried(source_run, tmp_path):
     source, *_ = source_run
     calls = []

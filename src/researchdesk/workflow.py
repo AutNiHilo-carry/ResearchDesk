@@ -13,11 +13,12 @@ from .policy import ToolLimits
 from .inspect_run import inspect_run, markdown as diagnostic_markdown
 from .ledger import now
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
-from .repair import FACT_RETENTION_POLICY, REPAIR_STATE_VERSION, repair_run, selection
+from .repair import FACT_RETENTION_POLICY, SUPPORTED_REPAIR_STATE_VERSIONS, repair_run, selection
 from .report_policy import policy_spec
 from .search_context import policy_spec as search_context_spec,validate_spec as validate_search_context
 from .storage import RecoveryError, RunLock, atomic_text
-from .verification import SYSTEM_PROMPT_V2, assess, digest, load_run, prepare, split_units
+from .verification import (SYSTEM_PROMPT_V2, VerificationInputTooLarge, assess, digest,
+                           load_run, prepare, split_units)
 
 
 def file_hash(path):
@@ -157,7 +158,7 @@ def assemble(directory, state):
     original, _, _, source_meta = load_run(source)
     body, evidence, sources, metadata = load_run(candidate)
     repair = read_json(candidate / "repair-state.json")
-    if (repair.get("version") not in {1, REPAIR_STATE_VERSION}
+    if (repair.get("version") not in SUPPORTED_REPAIR_STATE_VERSIONS
             or repair.get("status") != "completed" or repair.get("rounds_used") not in {0, 1}):
         raise RecoveryError("Repair phase is not complete or exceeded its one-round limit.")
     for manifest in (source_meta, metadata):
@@ -178,7 +179,7 @@ def assemble(directory, state):
     if retention_policy not in {None, FACT_RETENTION_POLICY}:
         raise RecoveryError("Unsupported repair fact retention policy.")
     gate = selection(before, current, fact_retention=retention_policy is not None,
-                     guard_factuality=chosen == "candidate" and repair["version"] >= 2)
+                     repair_version=repair["version"] if chosen == "candidate" else 1)
     if gate["accepted"] != repair["selection"]["accepted"]:
         raise RecoveryError("Saved selection disagrees with the recomputed support gate.")
     return dict(status="model_support_gate_passed" if gate["accepted"] else "needs_review",
@@ -337,7 +338,11 @@ def run_workflow(directory, *, research_runner=research_main, repair_runner=repa
                         validate_manifest(read_json(candidate / "run.json"), plan)
                     state.update(status="repair_running")
                     save()
-                    repair_runner(source if not candidate.exists() else None, candidate, resume=candidate.exists())
+                    try:
+                        repair_runner(source if not candidate.exists() else None, candidate, resume=candidate.exists())
+                    except VerificationInputTooLarge as error:
+                        return finish_attempt("verification_input_too_large", 3, reason=str(error),
+                                              error_type=type(error).__name__)
                 state.update(phase="diagnostics", status="repair_completed")
                 save()
             result = assemble(directory, state)

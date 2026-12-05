@@ -19,6 +19,10 @@ class VerificationError(ValueError):
     pass
 
 
+class VerificationInputTooLarge(VerificationError):
+    pass
+
+
 class LinkJudgment(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     evidence_id: str
@@ -229,16 +233,20 @@ def evidence_context(evidence_id, evidence, sources):
                 snippet=snippet, location=row.get("location"))
 
 
-def prepare(units, evidence, sources, *, max_units=60, max_chars=60000):
-    if len(units) > max_units:
-        raise VerificationError("Unit budget exceeded; narrow the report instead of silently omitting lines.")
+def verification_payload(units, evidence, sources):
     if len({unit["unit_id"] for unit in units}) != len(units):
         raise VerificationError("Duplicate report unit IDs.")
     ids = sorted({eid for unit in units for eid in unit["citations"]})
-    payload = dict(units=units, evidence=[evidence_context(eid, evidence, sources) for eid in ids])
+    return dict(units=units, evidence=[evidence_context(eid, evidence, sources) for eid in ids])
+
+
+def prepare(units, evidence, sources, *, max_units=60, max_chars=60000):
+    if len(units) > max_units:
+        raise VerificationInputTooLarge("Unit budget exceeded; narrow the report instead of silently omitting lines.")
+    payload = verification_payload(units, evidence, sources)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     if len(encoded) > max_chars:
-        raise VerificationError("Judge input budget exceeded; input was not truncated.")
+        raise VerificationInputTooLarge("Judge input budget exceeded; input was not truncated.")
     return payload, digest(encoded)
 
 
@@ -246,11 +254,17 @@ def covered_by_verdicts(factual, verdicts):
     return factual and "supported" in verdicts and "contradicted" not in verdicts
 
 
-def factuality_check(original, candidate, *, comparable_evidence_ids=None):
+def uncited_line(text):
+    return " ".join(CITATION.sub("", text).split())
+
+
+def factuality_check(original, candidate, *, comparable_evidence_ids=None, ignore_citations=False):
     """Compare uniquely identifiable unchanged rows using already validated labels."""
     view = dict(status='unknown', reasons=[], matched_units=0, changes=[], ambiguous=[],
                 ratio_increases_with_smaller_denominator=[], scope='exact_text_and_evidence_ids',
                 human_review='pending', api_requests=0)
+    if ignore_citations:
+        view['scope'] = 'text_without_citation_markers'
     if original is None or candidate is None:
         view['reasons'].append('requires_both_saved_assessments')
         return view
@@ -258,13 +272,14 @@ def factuality_check(original, candidate, *, comparable_evidence_ids=None):
     def index(result):
         rows = defaultdict(list)
         for row in result['units']:
-            rows[(row['text'], tuple(row['citations']))].append(row)
+            key = (uncited_line(row['text']), ()) if ignore_citations else (row['text'], tuple(row['citations']))
+            rows[key].append(row)
         return rows
 
     old, new = index(original), index(candidate)
     evidence_mismatches = 0
     for key, left in old.items():
-        if key not in new:
+        if not key[0] or key not in new:
             continue
         if comparable_evidence_ids is not None and not comparable_evidence_ids.issuperset(key[1]):
             evidence_mismatches += 1

@@ -96,7 +96,7 @@ def _diagnose_snapshot(directory):
         candidate_quality_status='validated_saved_labels' if new_quality else 'not_available',
         original_metrics=old_quality['metrics'] if old_quality else None,
         candidate_metrics=new_quality['metrics'] if new_quality else None,
-        factuality_check=factuality_check(old_quality,new_quality),
+        factuality_check=factuality_check(old_quality, new_quality, ignore_citations=state['version'] >= 3),
         original_body_constraints=state.get('original_body_constraints'),
         candidate_body_constraints=state.get('candidate_body_constraints'),
         saved_selection=state.get('selection'),inventory=inventory,original_units=rows,
@@ -171,7 +171,8 @@ def markdown(result):
     lines+=['保存的修订选择（不重新验收）：','']+literal(canonical(result['saved_selection']))
     check = result.get('factuality_check')
     if check:
-        lines += [f"未改原文与引用的事实性检查：{check['status']}，匹配 {check['matched_units']} 行。",
+        scope = '忽略引文编号' if check['scope'] == 'text_without_citation_markers' else '原文与引文相同'
+        lines += [f"事实性检查（{scope}）：{check['status']}，匹配 {check['matched_units']} 行。",
                   f"标签变化 {len(check['changes'])} 行，歧义 {len(check['ambiguous'])} 组。", '']
         for change in check['changes']:
             lines += [f"原稿 {change['original_unit']} → 候选 {change['candidate_unit']}，"
@@ -207,7 +208,7 @@ def main():
     parser=argparse.ArgumentParser(description='Offline repair citation diagnostics; no scoring or automatic fixes')
     parser.add_argument('run',type=Path)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--gate',choices=['factuality'],help='Exit 3 for changed or unavailable exact-row factual labels')
+    parser.add_argument('--gate',choices=['factuality'],help='Exit 3 for changed or unavailable saved factual labels')
     args=parser.parse_args()
     if args.output.resolve().is_relative_to(args.run.resolve()):
         parser.error('Diagnostic output must be outside the source run.')

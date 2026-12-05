@@ -223,13 +223,14 @@ def test_factuality_gate_flags_an_apparent_gain_from_excluding_an_unchanged_fact
 
 @pytest.mark.parametrize(('candidate', 'status', 'reason'), [
     ('事实B。[{b}]', 'passed', None),
-    ('事实B。[{a}]', 'unknown', 'no_unique_unchanged_units'),
+    ('事实B。[{a}]', 'passed', None),
     ('事实B。[{b}]\n事实B。[{b}]', 'unknown', 'ambiguous_unchanged_units'),
 ])
-def test_exact_match_uses_evidence_and_refuses_ambiguous_repeated_rows(source_run, tmp_path, candidate, status, reason):
+def test_citation_changes_keep_fact_match_and_repeated_rows_remain_ambiguous(source_run, tmp_path, candidate, status, reason):
     directory, _, _ = build(source_run, tmp_path, lambda a, b: candidate.format(a=a, b=b))
     result = diagnostic.diagnose(directory)['factuality_check']
     assert result['status'] == status
+    assert result['scope'] == 'text_without_citation_markers'
     assert result['changes'] == []
     if reason:
         assert reason in result['reasons']

@@ -256,7 +256,7 @@ class Runs:
             status = "running"
         elif checked and quality_status == "model_support_gate_passed":
             status = "completed"
-        elif checked and quality_status in {"needs_review", "verification_outcome_uncertain"}:
+        elif checked and quality_status in {"needs_review", "verification_outcome_uncertain", "verification_input_too_large"}:
             status = "needs_review"
         elif checked and quality_status == "budget_exhausted":
             status = "budget_exhausted"
@@ -321,7 +321,7 @@ class Runs:
         if quality.get("phase") == "done" and record["status"] in {"completed", "needs_review"}:
             return verified_directory or self.report_directory(job, record)
         if quality.get("phase") != "repair" or quality.get("status") not in {
-            "budget_exhausted", "verification_outcome_uncertain",
+            "budget_exhausted", "verification_outcome_uncertain", "verification_input_too_large",
         } or record["status"] not in {"budget_exhausted", "needs_review"}:
             return None
 

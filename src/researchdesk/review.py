@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .storage import atomic_text
 from .task_eval import load_taskset, quality_metrics, task_success, verify_publication_path
 from .task_grading import CriterionGrade, grade_tasks
-from .verification import (UnitJudgment, VerificationError, assess, digest, load_run, prepare, split_units)
+from .verification import (UnitJudgment, VerificationError, assess, digest, load_run,
+                           prepare, split_units, verification_payload)
 
 
 def fingerprint(value):
@@ -185,7 +186,7 @@ def read_submission(review_path, packet_hash, tasks):
 
 
 def assess_submission(task, reference):
-    payload, _ = prepare(reference["units"], reference["evidence"], reference["sources"])
+    payload = verification_payload(reference["units"], reference["evidence"], reference["sources"])
     quality = assess(payload, lambda _: {"units": [row.model_dump() for row in task.units]})
     grades = grade_tasks({"tasks": [dict(task_id=task.task_id, report=reference["report"],
         criteria=reference["criteria"])]}, lambda _: {"tasks": [dict(task_id=task.task_id,
