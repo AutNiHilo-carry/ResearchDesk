@@ -189,6 +189,18 @@ def assemble(directory, state):
         assessment_hashes={"original": file_hash(before_path), "selected": file_hash(selected_path)})
 
 
+def verify_completed_result(directory, state):
+    frozen_documents(directory, state["plan"])
+    current = assemble(directory, state)
+    saved = state["result"]
+    # The saved absolute path is for display. Assemble resolves the owned run locally.
+    if (current["status"] != state["status"]
+            or not isinstance(saved.get("selected_report"), str)
+            or dict(current, selected_report=saved["selected_report"]) != saved):
+        raise RecoveryError("Completed workflow artifacts changed.")
+    return current
+
+
 def check_result(directory, output):
     """Recheck a stopped workflow without running any phase or updating its verdict."""
     directory, output = directory.resolve(), output.resolve()
@@ -200,10 +212,7 @@ def check_result(directory, output):
     if (state.get("version") != 1 or state.get("phase") != "done"
             or state.get("status") not in {"model_support_gate_passed", "needs_review"}):
         raise RecoveryError("Check requires a completed workflow.")
-    frozen_documents(directory, state["plan"])
-    current = assemble(directory, state)
-    if current != state.get("result") or current["status"] != state["status"]:
-        raise RecoveryError("Completed workflow artifacts changed.")
+    current = verify_completed_result(directory, state)
 
     factuality = dict(status="not_applicable", reasons=["original_selected"])
     if current["selected"] == "candidate":
@@ -274,11 +283,9 @@ def run_workflow(directory, *, research_runner=research_main, repair_runner=repa
                 validate_tool_policy(plan['tool_policy'])
             documents = frozen_documents(directory, plan)
             if state["phase"] == "done":
-                current = assemble(directory, state)
-                if current != state["result"]:
-                    raise RecoveryError("Completed workflow artifacts changed; refusing to reuse stale approval.")
+                current = verify_completed_result(directory, state)
                 if not (directory / "summary.md").is_file():
-                    atomic_text(directory / "summary.md", summary(state))
+                    atomic_text(directory / "summary.md", summary(dict(state, result=current)))
                 return state
             if state["phase"] == "research":
                 root = directory / "research"

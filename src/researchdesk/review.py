@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
+from .source_audit import ORIGIN_LABELS
 from .storage import atomic_text
 from .task_eval import load_taskset, quality_metrics, task_success, verify_publication_path
 from .task_grading import CriterionGrade, grade_tasks
@@ -142,7 +143,11 @@ def reading_guide(packet):
             lines += literal(eid + ' -> ' + evidence['source_id'] + '\n' + evidence['snippet'])
         lines += ['来源全文：', '']
         for sid, source in task['sources'].items():
-            lines += literal(sid + '\n' + source['location'] + '\n' + source['content'])
+            heading = sid
+            if 'origin' in source:
+                citation_status = '正文已引用' if source['cited'] else '正文未引用'
+                heading += f" · {ORIGIN_LABELS[source['origin']]} · {citation_status}"
+            lines += literal(heading + '\n' + source['location'] + '\n' + source['content'])
     return '\n'.join(lines)
 
 

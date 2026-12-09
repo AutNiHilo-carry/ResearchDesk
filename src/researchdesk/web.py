@@ -29,7 +29,7 @@ from .inspect_run import safe_event
 from .policy import ToolLimits
 from .recovery_bundle import COMPARISON_METRICS, EVIDENCE_APPENDIX, RECOVERY_CASES, write_checksums
 from .run_metrics import run_metrics_snapshot
-from .source_audit import ORIGIN_LABELS, citation_origins
+from .source_audit import ORIGIN_LABELS, citation_origins, source_origins
 from .storage import RecoveryError, RunLock, atomic_text
 from .verification import digest, evidence_context, load_run, split_units
 
@@ -285,14 +285,12 @@ class Runs:
             result = workflow.get("result") or {}
             record["quality"] = dict(status=quality_status, phase=workflow.get("phase"),
                                      repair_rounds=result.get("repair_rounds"), human_review="pending")
-            if workflow.get("phase") == "done":
-                attach_review_outcome(job, record, result.get("selected_body_sha256"))
         return record
 
     def report_directory(self, job, record):
         if "quality" not in record:
             return child_run_path(self.research, job.name)
-        from .workflow import assemble, owned_run
+        from .workflow import owned_run, verify_completed_result
 
         directory = job / "workflow"
         path = directory / "workflow.json"
@@ -301,12 +299,13 @@ class Runs:
         state = read_json(path)
         if record["status"] in {"completed", "needs_review"} and state.get("phase") == "done":
             try:
-                result = assemble(directory, state)
+                result = verify_completed_result(directory, state)
                 expected = "model_support_gate_passed" if record["status"] == "completed" else "needs_review"
-                if result != state.get("result") or result["status"] != expected:
+                if result["status"] != expected:
                     raise RecoveryError("Workflow quality result changed.")
-            except (KeyError, ValueError, OSError, sqlite3.Error) as error:
+            except (KeyError, TypeError, ValueError, OSError, sqlite3.Error) as error:
                 raise HTTPException(409, "The workflow quality result could not be verified.") from error
+            return Path(result["selected_report"]).parent
         elif record["status"] == "completed":
             raise HTTPException(409, "The workflow quality check is incomplete.")
         for group, key in (("candidate", "candidate_run_id"), ("research", "source_run_id")):
@@ -352,6 +351,19 @@ class Runs:
         with self.lock:
             items = [self.overview(self.job(job.name)) for job in self.jobs.iterdir()
                      if ID.fullmatch(job.name) and (job / "job.json").is_file()]
+        for record in items:
+            job = self.job(record["id"])
+            if "quality" not in record or not (job / "human-review.json").is_file():
+                continue
+            try:
+                directory = self.review_directory(job, record)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                record["quality"]["human_review"] = "invalid"
+                continue
+            if directory is not None:
+                attach_review_outcome(job, record, directory)
         return sorted(items, key=lambda row: (row["created_at"], row["id"]), reverse=True)
 
     def suite_active(self):
@@ -708,27 +720,38 @@ def write_report_members(archive, prefix, report, evidence):
     write_json_member(archive, prefix + "evidence.json", evidence)
 
 
-def independent_review_packet(directory):
+def independent_review_packet(directory, *, legacy=False):
     report, evidence, sources, metadata = load_run(directory)
     units = split_units(report)
     references = dict.fromkeys(eid for unit in units for eid in unit["citations"])
-    cited, cited_sources = {}, {}
+    cited = {}
     for eid in references:
         if evidence_context(eid, evidence, sources)["integrity"] != "valid":
             raise RecoveryError("Review contains an invalid citation.")
         entry = evidence[eid]
         source_id = entry["source_id"]
-        source = sources[source_id]
         cited[eid] = dict(source_id=source_id, snippet=entry["snippet"])
-        location = Path(source["location"]).name if source["kind"] == "local" else source["location"]
-        cited_sources[source_id] = dict(location=location, content=source["content"])
+
+    cited_ids = {entry["source_id"] for entry in cited.values()}
+    selected_sources = {sid: source for sid, source in sources.items() if not legacy or sid in cited_ids}
+    origins = source_origins(directory, selected_sources) if not legacy else {}
+    snapshots = {}
+    for sid, source in selected_sources.items():
+        location, content = source["location"], source["content"]
+        expected = digest(location + "\0" + content)
+        if source.get("sha256") != expected or sid != "S" + expected[:16]:
+            raise RecoveryError("Review contains an invalid source snapshot.")
+        snapshots[sid] = dict(location=Path(location).name if source["kind"] == "local" else location,
+                              content=content)
+        if not legacy:
+            snapshots[sid].update(origin=origins[sid], cited=sid in cited_ids)
 
     task = dict(task_id="workbench_report", generation_status="completed", question=metadata["question"],
-                report=report, units=units, evidence=cited, sources=cited_sources, criteria=[
+                report=report, units=units, evidence=cited, sources=snapshots, criteria=[
                     dict(id="answer", description="报告是否答全问题并给出明确判断？"),
                     dict(id="scope", description="报告是否保留必要的适用条件和证据不足之处？"),
                 ])
-    packet = dict(schema_version=1, report_sha256=digest(report), tasks=[task])
+    packet = dict(schema_version=1 if legacy else 2, report_sha256=digest(report), tasks=[task])
     return packet, dict(task, evidence=evidence, sources=sources)
 
 
@@ -758,23 +781,46 @@ def write_independent_review(archive, directory, *, verification_incomplete=Fals
     archive.writestr("reading.md", reading)
 
 
-def attach_review_outcome(job, record, report_hash, review_directory=None):
-    path = job / "human-review.json"
-    if not report_hash or not path.is_file():
-        return
-    receipt = read_json(path)
-    if receipt["report_sha256"] != report_hash:
-        return
-    if review_directory is not None and record["quality"]["phase"] != "done":
-        from .review import fingerprint
+def evaluate_review(submission, packet, reference):
+    from .review import assess_submission, fingerprint, validate_submission
 
-        try:
-            packet, _ = independent_review_packet(review_directory)
-        except (KeyError, ValueError, OSError, sqlite3.Error):
-            return
+    review = validate_submission(submission, fingerprint(packet), [reference["task_id"]])
+    grade, assessment = assess_submission(review.tasks[0], reference)
+    metrics = assessment["metrics"]
+    return review.model_dump(), dict(business_passed=grade["rubric_passed"],
+                                     citation_precision=metrics["citation_precision"],
+                                     evidence_coverage=metrics["evidence_coverage"])
+
+
+def attach_review_outcome(job, record, directory):
+    from .review import fingerprint
+
+    path = job / "human-review.json"
+    if not path.is_file():
+        return
+    quality = record["quality"]
+    try:
+        receipt = read_json(path)
+        if (not isinstance(receipt, dict) or receipt.get("schema_version") != 1
+                or receipt.get("source") != "self_declared_human_review"):
+            raise RecoveryError("Invalid review receipt.")
+        packet, reference = independent_review_packet(directory)
+        if receipt["report_sha256"] != packet["report_sha256"]:
+            raise RecoveryError("Review report changed.")
         if receipt["packet_sha256"] != fingerprint(packet):
-            return
-    record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
+            legacy, legacy_reference = independent_review_packet(directory, legacy=True)
+            if receipt["packet_sha256"] != fingerprint(legacy):
+                raise RecoveryError("Review packet changed.")
+            if legacy["tasks"][0]["sources"].keys() != packet["tasks"][0]["sources"].keys():
+                quality["human_review_scope"] = "cited_sources_only"
+            packet, reference = legacy, legacy_reference
+        _, outcome = evaluate_review(receipt["submission"], packet, reference)
+    except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+        quality.pop("human_review_scope", None)
+        quality["human_review"] = "invalid"
+        return
+    quality.update(human_review="recorded", human_review_result=outcome)
+    return receipt
 
 
 def report_assurance(record, *, has_report):
@@ -959,7 +1005,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
         report_directory = directory if record["status"] == "completed" else review_directory
         report, citations = read_completed_report(report_directory) if report_directory is not None else (None, {})
         if review_directory is not None and report is not None:
-            attach_review_outcome(job, record, digest(report), review_directory)
+            attach_review_outcome(job, record, review_directory)
         return dict(**record, report=report, evidence=citations, citation_check=summarize_citations(report, citations),
                     report_assurance=report_assurance(record, has_report=report is not None), can_review=review_directory is not None,
                     activity=activity, metrics=metrics, recovery_demo_before=recovery_demo_before(record, job))
@@ -980,7 +1026,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
             else:
                 citation_check = summarize_citations(report, citations)
                 if "quality" in record:
-                    attach_review_outcome(job, record, digest(report), preview)
+                    attach_review_outcome(job, record, preview)
         return JSONResponse(build_run_summary(record, directory, citation_check, job), headers={
             "Content-Disposition": f'attachment; filename="researchdesk-{run_id}-summary.json"',
             "Cache-Control": "no-store",
@@ -994,6 +1040,8 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
             raise HTTPException(409, "The report is available after the run completes.")
         directory = runs.report_directory(job, record)
         report, citations = read_completed_report(directory)
+        if "quality" in record:
+            attach_review_outcome(job, record, directory)
         summary = build_run_summary(record, directory, summarize_citations(report, citations), job)
         archive = BytesIO()
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
@@ -1018,7 +1066,7 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
 
     @app.post("/api/runs/{run_id}/review")
     def submit_independent_review(run_id: str, submission: dict):
-        from .review import assess_submission, fingerprint, validate_submission
+        from .review import fingerprint
 
         job = runs.job(run_id)
         with runs.lock:
@@ -1029,25 +1077,31 @@ def create_app(output=Path("runs/web"), *, allow_live=False):
             try:
                 packet, reference = independent_review_packet(directory)
                 packet_hash = fingerprint(packet)
-            except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+                if submission.get("packet_sha256") != packet_hash:
+                    legacy, legacy_reference = independent_review_packet(directory, legacy=True)
+                    if (submission.get("packet_sha256") == fingerprint(legacy)
+                            and legacy["tasks"][0]["sources"].keys() == packet["tasks"][0]["sources"].keys()):
+                        packet, reference, packet_hash = legacy, legacy_reference, fingerprint(legacy)
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
                 raise HTTPException(409, "The review packet could not be verified.") from error
             try:
-                review = validate_submission(submission, packet_hash, [reference["task_id"]])
-                grade, assessment = assess_submission(review.tasks[0], reference)
+                review, outcome = evaluate_review(submission, packet, reference)
             except ValueError as error:
                 raise HTTPException(422, "The review does not match the report or lacks complete judgments.") from error
-            metrics = assessment["metrics"]
             receipt = dict(schema_version=1, packet_sha256=packet_hash, report_sha256=packet["report_sha256"],
-                source="self_declared_human_review", submission=review.model_dump(),
-                outcome=dict(business_passed=grade["rubric_passed"],
-                             citation_precision=metrics["citation_precision"],
-                             evidence_coverage=metrics["evidence_coverage"]))
+                           source="self_declared_human_review", submission=review, outcome=outcome)
             path = job / "human-review.json"
             with RunLock(job):
                 if not path.is_file():
                     save_json(path, receipt)
-                elif read_json(path) != receipt:
-                    raise HTTPException(409, "A different human review is already recorded for this run.")
+                else:
+                    saved = attach_review_outcome(job, record, directory)
+                    saved_quality = record["quality"]
+                    if saved is None or saved_quality.get("human_review_scope") == "cited_sources_only":
+                        save_json(path, receipt)
+                        saved_quality.pop("human_review_scope", None)
+                    elif any(saved[key] != value for key, value in receipt.items() if key != "outcome"):
+                        raise HTTPException(409, "A different human review is already recorded for this run.")
             record["quality"].update(human_review="recorded", human_review_result=receipt["outcome"])
             return record
 

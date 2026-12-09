@@ -2,6 +2,7 @@ import json
 from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
+from shutil import copytree
 import sys
 from zipfile import ZipFile
 import pytest
@@ -265,8 +266,41 @@ def test_workbench_checked_workflow_uses_saved_gate(tmp_path, monkeypatch, scena
             assert detail["status"] == "completed" and detail["quality"]["status"] == "model_support_gate_passed"
             assert detail["quality"]["repair_rounds"] == 0 and checker.calls == 1
             assert "Audit logs" in detail["report"] and report.status_code == 200
-            path = tmp_path / "jobs" / run_id / "workflow" / "workflow.json"
+            job = tmp_path / "jobs" / run_id
+            receipt_path = job / "human-review.json"
+            receipt = json.loads(receipt_path.read_bytes())
+            alternate_result = dict(business_passed=False, citation_precision=0, evidence_coverage=0)
+            atomic_text(receipt_path, json.dumps(dict(receipt, outcome=alternate_result)))
+            assert client.get(url).json()["quality"] == quality
+            assert client.get(url + "/run-summary.json").json()["quality"] == quality
+            with ZipFile(BytesIO(client.get(url + "/report.zip").content)) as archive:
+                assert json.loads(archive.read("run-summary.json"))["quality"] == quality
+            assert client.post(url + "/review", json=submission).json()["quality"] == quality
+            atomic_text(receipt_path, json.dumps(dict(receipt, packet_sha256="0" * 64)))
+            assert client.get(url).json()["quality"]["human_review"] == "invalid"
+            atomic_text(receipt_path, "{")
+            history = client.get("/api/runs")
+            assert history.status_code == 200 and history.json()["runs"][0]["quality"]["human_review"] == "invalid"
+            assert client.get(url).json()["quality"]["human_review"] == "invalid"
+            assert client.get(url + "/review.zip").status_code == 200
+            assert client.post(url + "/review", json=submission).json()["quality"] == quality
+
+            moved = tmp_path / "moved"
+            copytree(job, moved / "jobs" / run_id)
+            with TestClient(web.create_app(moved), base_url="http://127.0.0.1") as relocated:
+                assert relocated.get(url).json()["quality"] == quality
+                assert relocated.get(url + "/review.zip").status_code == 200
+                assert relocated.get(url + "/report.zip").status_code == 200
+            path = job / "workflow" / "workflow.json"
             state = json.loads(path.read_text(encoding="utf-8"))
+            directory = Path(state["result"]["selected_report"]).parent
+            legacy, _ = web.independent_review_packet(directory, legacy=True)
+            legacy_hash = fingerprint(legacy)
+            legacy_submission = dict(submission, packet_sha256=legacy_hash)
+            atomic_text(receipt_path, json.dumps(dict(receipt, packet_sha256=legacy_hash,
+                                                      submission=legacy_submission)))
+            assert client.get(url).json()["quality"] == quality
+            assert client.post(url + "/review", json=legacy_submission).status_code == 200
             state["result"]["report_sha256"] = "0" * 64
             atomic_text(path, json.dumps(state, ensure_ascii=False))
             assert client.get(url + "/report.zip").status_code == 409

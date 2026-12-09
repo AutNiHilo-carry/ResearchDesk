@@ -65,7 +65,17 @@ def citation_origins(directory, citations, evidence, sources):
             labels[eid] = "local_document"
         elif source["kind"] == "web":
             valid_sources[eid] = source
-    if not valid_sources:
+    origins = source_origins(directory, {s["id"]: s for s in valid_sources.values()})
+    for eid, source in valid_sources.items():
+        labels[eid] = origins[source["id"]]
+    return labels
+
+
+def source_origins(directory, sources):
+    labels = {sid: "local_document" if source["kind"] == "local" else "unknown"
+              for sid, source in sources.items()}
+    web_sources = {sid: source for sid, source in sources.items() if source["kind"] == "web"}
+    if not web_sources:
         return labels
     database = (directory / "application.sqlite3").resolve()
     try:
@@ -76,11 +86,11 @@ def citation_origins(directory, citations, evidence, sources):
                 "SELECT tool,result FROM dispatches WHERE result IS NOT NULL "
                 "AND tool IN ('search_sources','read_source')"
             ))
-        origins = match_source_receipts({s["id"]: s for s in valid_sources.values()}, receipts)
+        origins = match_source_receipts(web_sources, receipts)
     except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
         return labels
-    for eid, source in valid_sources.items():
-        labels[eid] = observed_origin(origins.get(source["id"], ()))
+    for sid, tools in origins.items():
+        labels[sid] = observed_origin(tools)
     return labels
 
 

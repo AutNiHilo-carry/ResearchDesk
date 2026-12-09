@@ -85,7 +85,8 @@ function syncRunActions() {
   const reviewable = latest?.can_review && latest.report;
   syncDownload("download-independent-review", reviewable ? runPath + "/review.zip" : null);
   const uploadReview = byId("upload-independent-review");
-  uploadReview.hidden = !reviewable || latest.quality.human_review === "recorded";
+  uploadReview.hidden = !reviewable || (latest.quality.human_review === "recorded" &&
+    latest.quality.human_review_scope !== "cited_sources_only");
   uploadReview.disabled = !connected || submitting;
   const selectedBatch = byId("comparison-batch").value;
   const downloadableBatch = selectedBatch
@@ -533,6 +534,11 @@ function renderRun(run) {
       qualityResult.textContent += quality.human_review_result.business_passed
         ? " · 已记录人工复核，业务要求通过"
         : " · 已记录人工复核，业务要求未全通过";
+      if (quality.human_review_scope === "cited_sources_only") {
+        qualityResult.textContent += " · 旧复核仅覆盖已引用来源";
+      }
+    } else if (quality.human_review === "invalid") {
+      qualityResult.textContent += " · 已保存的人工复核无法校验";
     } else if (run.can_review) {
       qualityResult.textContent += " · 人工复核待记录";
     }

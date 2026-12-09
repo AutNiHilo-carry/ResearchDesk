@@ -41,7 +41,7 @@ def test_exact_receipt_is_required_and_read_is_non_mutating(run, tool, origin):
     (None, "unknown"), ("search_sources", "search_snippet"),
     ("read_source", "extracted_body"), ("both", "both"),
 ])
-def test_workbench_exports_observed_origin_without_changing_review_binding(run, tool, expected):
+def test_workbench_binds_snapshot_origin_and_exports_uncited_sources(run, tool, expected):
     pytest.importorskip("fastapi")
     from researchdesk import web
     from researchdesk.review import fingerprint
@@ -50,7 +50,8 @@ def test_workbench_exports_observed_origin_without_changing_review_binding(run, 
     (ledger.directory / "run.json").write_text(json.dumps({
         "status": "completed", "question": "Explain the source.",
     }), encoding="utf-8")
-    packet, _ = web.independent_review_packet(ledger.directory)
+    contrary = ledger.add_source("Contrary evidence", "contrary.txt", "The claim has an exception.", "local")
+    legacy, _ = web.independent_review_packet(ledger.directory, legacy=True)
     if tool in {"search_sources", "both"}:
         receipt(ledger, "search_sources", {"sources": [source]})
     if tool in {"read_source", "both"}:
@@ -66,12 +67,51 @@ def test_workbench_exports_observed_origin_without_changing_review_binding(run, 
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
         web.write_independent_review(archive, ledger.directory)
+    packet, _ = web.independent_review_packet(ledger.directory)
+    assert packet["schema_version"] == 2
+    snapshots = packet["tasks"][0]["sources"]
+    assert snapshots[source["id"]]["origin"] == expected
+    assert snapshots[source["id"]]["cited"] is True
+    assert snapshots[contrary["id"]] == dict(location="contrary.txt", content=contrary["content"],
+                                            origin="local_document", cited=False)
+    assert contrary["id"] not in legacy["tasks"][0]["sources"]
     with ZipFile(buffer) as archive:
         assert json.loads(archive.read("packet.json")) == {"sha256": fingerprint(packet), "content": packet}
+        assert contrary["content"] in archive.read("reading.md").decode()
         assert json.loads(archive.read("citation-provenance.json")) == {
             "report_sha256": packet["report_sha256"], "sources_by_citation": {eid: expected},
         }
         assert label in archive.read("reading.md").decode()
+
+
+def test_workbench_replays_legacy_receipt_with_limited_source_scope(run):
+    pytest.importorskip("fastapi")
+    from researchdesk import web
+    from researchdesk.review import blank_review, fingerprint
+
+    ledger, _, _ = run
+    directory = ledger.directory
+    web.save_json(directory / "run.json", dict(status="completed", question="Explain the source."))
+    ledger.add_source("Uncited", "uncited.txt", "A different source.", "local")
+    packet, _ = web.independent_review_packet(directory, legacy=True)
+    packet_hash = fingerprint(packet)
+    submission = blank_review(packet, packet_hash)
+    submission.update(reviewer="Fixture", reviewed_at="2026-12-09T12:00:00+08:00")
+    task, = submission["tasks"]
+    for unit in task["units"]:
+        unit.update(factual=bool(unit["links"]), reason="Fixture")
+        for link in unit["links"]:
+            link.update(verdict="unsupported", reason="Fixture")
+    for criterion in task["criteria"]:
+        criterion.update(passed=False, reason="Fixture")
+    web.save_json(directory / "human-review.json", dict(schema_version=1, source="self_declared_human_review",
+        packet_sha256=packet_hash, report_sha256=packet["report_sha256"], submission=submission,
+        outcome=dict(business_passed=True, citation_precision=1, evidence_coverage=1)))
+    record = {"quality": {"phase": "done", "human_review": "pending"}}
+    web.attach_review_outcome(directory, record, directory)
+    assert record["quality"] == dict(phase="done", human_review="recorded",
+        human_review_scope="cited_sources_only",
+        human_review_result=dict(business_passed=False, citation_precision=0, evidence_coverage=0))
 
 
 def test_identical_snapshot_from_both_tools_is_ambiguous(run):
