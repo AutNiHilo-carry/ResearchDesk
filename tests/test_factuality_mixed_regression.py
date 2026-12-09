@@ -71,3 +71,49 @@ def test_fixture_regression_never_loads_credentials_or_calls_network(monkeypatch
     dataset=data()
     _,_,_,references=benchmark_inputs(dataset)
     assert evaluate(dataset,lambda p:injected_reply(p,references))['benchmark']['label_status']==dataset['label_status']
+
+
+
+@pytest.mark.parametrize(
+    "changed_case, factual_override, verdict_override, false_support",
+    [
+        (None, None, None, 0),
+        ("combined_backup_claims", None, "supported", 3),
+        ("advice_with_lock_premise", False, "not_applicable", 0),
+        ("measurement_scope", False, "not_applicable", 0),
+        ("scope_expansion", None, "supported", 1),
+        ("qualified_abstention", True, "supported", 1),
+        ("advice_with_extra_lock_claim", None, "supported", 1),
+    ],
+)
+def test_review_disagreements_are_detected_by_offline_gate(
+    changed_case, factual_override, verdict_override, false_support, monkeypatch,
+):
+    import socket
+
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: pytest.fail("Offline fixture opened a socket"))
+    fixture = DATASET.with_name("author-model-disagreement-dev-v1.json")
+    dataset = json.loads(fixture.read_text(encoding="utf-8"))
+    _, _, _, references = benchmark_inputs(dataset)
+
+    def judge(payload):
+        wire = json.dumps(payload, ensure_ascii=False)
+        assert all(key not in wire for key in ("expected_verdicts", "expected_factual", "reference_reason", "derived_from"))
+        reply = injected_reply(payload, references)
+        for row in reply["units"]:
+            if row["unit_id"] != changed_case:
+                continue
+            if factual_override is not None:
+                row["factual"] = factual_override
+            for link in row["links"]:
+                link["verdict"] = verdict_override
+        return reply
+
+    result = evaluate(dataset, judge)["benchmark"]
+    assert result["case_count"] == 7 and result["labeled_links"] == 9
+    assert result["false_support_count"] == false_support
+    assert result["gate_passed"] is (changed_case is None)
+    assert {d["case_id"] for d in result["disagreements"]} == ({changed_case} if changed_case else set())
+    assert {d["case_id"] for d in result["factual_disagreements"]} == (
+        {changed_case} if factual_override is not None else set()
+    )

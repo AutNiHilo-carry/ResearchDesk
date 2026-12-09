@@ -49,3 +49,14 @@ label_status保留agent_authored_candidate_references_not_human_gold，human_rev
 本地`runs/factuality-mixed-regression/20261123-a/`另存payload、candidate-references和observation.json，附输入及源结果hash。禁用网络核查前后原实验目录逐文件hash相同，api_requests=0、scoring_recomputed=false、promotion=none；原始产物不提交仓库。
 
 下一次确需模型实验时，可以用同一固定批次和未泄漏参考的payload检查候选判断，但必须预先冻结预算并保留失败；本轮没有发起实验。当前没有证据可以宣称提示改进成功，Phase 3独立质量验收仍pending。
+
+## 来自作者与模型复核分歧的回归
+
+从两份历史 Web 报告的分歧中整理了五种情形，并加了两组对照句。[七条开发样例](../evals/author-model-disagreement-dev-v1.json)
+
+- SQLite U17 同一行包含备份锁定、快照和测量范围，三条摘录各标为部分支持。只保留锁定事实时，同一条摘录可完整支撑。
+- PostgreSQL U33 的开发变体保留纯建议和可核查的取锁规则。加入「一定会阻塞」后，原摘录只支持一部分。
+- SQLite U12 和 U29 分别检查测量范围的事实是否被漏评，以及三项指标未测量能否支撑更广的实验范围结论。
+- SQLite U32 的开发变体保留对机制的弃答措辞，验证评测能发现把它误判为已获支持的事实。
+
+这些样例使用改写后的开发参考标签。测试注入模型响应，检查参考标签不会进入模型输入，并验证评测能拒绝过度支持和事实漏评。真实模型在这些样例上的表现仍待评估。

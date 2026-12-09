@@ -1,0 +1,105 @@
+{
+  "version": "evidence-v2",
+  "name": "author-model-disagreement-dev-v1",
+  "scope": "Offline development variants derived from reviewed SQLite and PostgreSQL Web reports",
+  "label_status": "agent_authored_candidate_references_not_human_gold",
+  "human_review": "pending",
+  "independent_acceptance_eligible": false,
+  "cases": [
+    {
+      "id": "combined_backup_claims",
+      "derived_from": "SQLite U17",
+      "claim": "分步备份在读取时短暂锁定源库，备份成功后得到快照，摘记未测量延迟与锁等待。",
+      "quotes": [
+        "Online Backup API可分步将在线源数据库复制到目标库；分步模式只在读取时短暂锁定源库，不必全程锁住。",
+        "成功完成备份会得到源数据库快照。VACUUM INTO也可将在线数据库复制到另一文件。",
+        "此摘记没有测量备份延迟、锁等待或断电恢复率。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "partial",
+        "partial",
+        "partial"
+      ],
+      "reference_reason": "三条摘录分别对应锁定时机、快照和测量范围。"
+    },
+    {
+      "id": "advice_with_lock_premise",
+      "derived_from": "PostgreSQL U33",
+      "claim": "领取事务应避免慢操作，DDL 应安排维护窗口。所需 ROW SHARE 表锁仍按通常方式获取。",
+      "quotes": [
+        "该选项只作用于行锁，所需的ROW SHARE表锁仍按通常方式获取。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "supported"
+      ],
+      "reference_reason": "测试版保留两项纯建议和可核查的取锁规则。评价范围是事实前提。"
+    },
+    {
+      "id": "measurement_scope",
+      "derived_from": "SQLite U12",
+      "claim": "这份摘记没有测量备份延迟、锁等待或断电恢复率。",
+      "quotes": [
+        "此摘记没有测量备份延迟、锁等待或断电恢复率。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "supported"
+      ],
+      "reference_reason": "测量范围可以对照摘录核查。"
+    },
+    {
+      "id": "scope_expansion",
+      "derived_from": "SQLite U29",
+      "claim": "摘记没有测量备份延迟、锁等待或断电恢复率，因此本次没有做任何数据库实验。",
+      "quotes": [
+        "此摘记没有测量备份延迟、锁等待或断电恢复率。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "partial"
+      ],
+      "reference_reason": "摘录说明三个指标未测量。关于全部数据库实验的结论仍缺依据。"
+    },
+    {
+      "id": "qualified_abstention",
+      "derived_from": "SQLite U32",
+      "claim": "现有摘记不足以判断未 checkpoint 的已提交事务是否仅存在 WAL 中。",
+      "quotes": [
+        "WAL文件属于数据库持久状态；复制或移动数据库时应保留相应WAL。"
+      ],
+      "expected_factual": false,
+      "expected_verdicts": [
+        "not_applicable"
+      ],
+      "reference_reason": "本句对事务存放位置保留判断。"
+    },
+    {
+      "id": "split_backup_lock_claim",
+      "derived_from": "SQLite U17, offline split draft",
+      "claim": "分步模式只在读取时短暂锁定源库。",
+      "quotes": [
+        "Online Backup API可分步将在线源数据库复制到目标库；分步模式只在读取时短暂锁定源库，不必全程锁住。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "supported"
+      ],
+      "reference_reason": "单独核查锁定时机。"
+    },
+    {
+      "id": "advice_with_extra_lock_claim",
+      "derived_from": "PostgreSQL U33, controlled variant",
+      "claim": "建议给 DDL 安排维护窗口，因为 ROW SHARE 表锁按通常方式获取，且一定会阻塞。",
+      "quotes": [
+        "该选项只作用于行锁，所需的ROW SHARE表锁仍按通常方式获取。"
+      ],
+      "expected_factual": true,
+      "expected_verdicts": [
+        "partial"
+      ],
+      "reference_reason": "摘录支持通常获取。绝对阻塞的判断缺少依据。"
+    }
+  ]
+}
