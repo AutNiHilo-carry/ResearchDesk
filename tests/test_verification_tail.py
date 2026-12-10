@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 import sys
 import time
@@ -9,7 +10,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from researchdesk.ledger import Ledger
 from researchdesk.model_budget import ModelCallBudget,ModelBudgetExceeded,VerificationTailProtected,model_budget_for,budget_snapshot,VERSION
-from researchdesk.repair import repair_run,fork_run
+from researchdesk.repair import VERIFICATION_TAIL_POLICY, repair_run,fork_run
 from researchdesk.storage import atomic_text,RecoveryError
 from researchdesk.task_eval import stop_owned
 from researchdesk.verification import digest
@@ -64,6 +65,57 @@ def test_exact_generation_plus_verifier_slots_validate_candidate(source_run,tmp_
     info=snapshot(dest)
     assert info['reserved']==3 and info['remaining']==0
     assert info['verification_slots_held']==0 and info['verification_holds'][0]['state']=='consumed'
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_relocated_repair_reuses_the_verification_hold(source_run, tmp_path, legacy):
+    source, sid, eid, _, _ = source_run
+    enable(source, 3)
+    destination = tmp_path / "before" / "candidate"
+    fork_run(source, destination)
+    state_file = destination / "repair-state.json"
+    state = json.loads(state_file.read_bytes())
+    hold_id = state["verification_hold_id"]
+    if legacy:
+        state["version"] = 3
+        state.pop("verification_hold_id")
+        state.pop("repair_thread_id")
+        hold_id = VERIFICATION_TAIL_POLICY + ":" + digest(str(destination.resolve()))
+        atomic_text(state_file, json.dumps(state))
+    first_checker = Checker()
+
+    def interrupt(ledger, *args, thread_id, **kwargs):
+        if legacy:
+            from langgraph.checkpoint.sqlite import SqliteSaver
+
+            with SqliteSaver.from_conn_string(str(ledger.directory / "checkpoints.sqlite3")) as saver:
+                saver.setup()
+                saver.conn.execute("INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id) VALUES (?, '', 'fixture')",
+                                   (thread_id,))
+                saver.conn.commit()
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        repair_run(None, destination, checker=first_checker, graph_runner=interrupt, resume=True)
+    assert snapshot(destination)["verification_holds"][0]["id"] == hold_id
+    moved = tmp_path / "after" / "renamed"
+    copytree(destination, moved)
+    checker = Checker()
+
+    def graph(ledger, *args, thread_id, **kwargs):
+        assert thread_id == "candidate:repair-1"
+        budget = model_budget_for(ledger)
+        assert budget_snapshot(ledger.store.conn)["verification_slots_held"] == 1
+        budget.admit("generation-after-move", "generation")
+        budget.finish("generation-after-move", "completed")
+        return {"messages": [AIMessage(content=content(ledger, sid, eid))]}
+
+    state = repair_run(None, moved, checker=checker, graph_runner=graph, resume=True)
+    assert state["selection"]["accepted"] and first_checker.calls == checker.calls == 1
+    after = snapshot(moved)
+    assert after["reserved"] == 3 and after["verification_slots_held"] == 0
+    assert after["verification_holds"][0]["id"] == hold_id
+    assert after["verification_holds"][0]["state"] == "consumed"
 
 
 def test_multistep_generation_cannot_use_tail_and_cached_resume_does_not_retry(source_run,tmp_path):

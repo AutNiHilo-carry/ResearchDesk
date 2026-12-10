@@ -179,7 +179,7 @@ def assemble(directory, state):
     if retention_policy not in {None, FACT_RETENTION_POLICY}:
         raise RecoveryError("Unsupported repair fact retention policy.")
     gate = selection(before, current, fact_retention=retention_policy is not None,
-                     repair_version=repair["version"] if chosen == "candidate" else 1)
+                     repair_version=repair["version"])
     if gate["accepted"] != repair["selection"]["accepted"]:
         raise RecoveryError("Saved selection disagrees with the recomputed support gate.")
     return dict(status="model_support_gate_passed" if gate["accepted"] else "needs_review",

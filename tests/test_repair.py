@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from researchdesk.ledger import Ledger
 from researchdesk.policy import ToolLimits
-from researchdesk.repair import frozen_feedback, repair_run, selection
+from researchdesk.repair import REPAIR_STATE_VERSION, fork_run, frozen_feedback, repair_run, selection
 from researchdesk.storage import RecoveryError
 from researchdesk.tools import ResearchTools
 from researchdesk.verification import VerificationError, assess, prepare, split_units
@@ -214,6 +214,40 @@ def test_uncertain_checker_result_is_not_automatically_retried(source_run, tmp_p
     with pytest.raises(RecoveryError, match="uncertain"):
         repair_run(None, destination, checker=broken, resume=True)
     assert calls == ["called"]
+
+
+def test_gate_rejects_a_lone_contradiction_at_the_precision_threshold():
+    rows = []
+    for number in range(10):
+        verdict = "contradicted" if number == 9 else "supported"
+        rows.append(dict(factual=True, text=f"Fact {number}", citations=[],
+                         links=[{"verdict": verdict}]))
+    result = dict(units=rows, metrics=dict(
+        factual_units=10, citation_links=10, covered_units=9, citation_precision=0.9,
+        evidence_coverage=0.9, invalid_links=0, conflicted_units=0))
+    assert selection(result, result, repair_version=3)["accepted"]
+    assert selection(result, result, repair_version=REPAIR_STATE_VERSION)["reasons"] == ["contradicted_claim"]
+
+
+def test_repair_resume_rejects_inconsistent_cached_metrics(source_run, tmp_path):
+    source, _, _, original, _ = source_run
+    destination = tmp_path / "cache"
+    fork_run(source, destination)
+    checker = Checker()
+    ledger = Ledger(destination, resume=True)
+    try:
+        payload, input_hash = prepare(split_units(original), ledger.evidence, ledger.sources)
+    finally:
+        ledger.store.close()
+    result = assess(payload, checker)
+    result["metrics"].update(citation_precision=1, evidence_coverage=1, covered_units=2)
+    (destination / "revisions/original-quality.json").write_text(json.dumps({
+        "input_sha256": input_hash, "prompt_sha256": checker.prompt_sha256, "result": result,
+    }), encoding="utf-8")
+    with pytest.raises(VerificationError, match="metrics are inconsistent"):
+        repair_run(None, destination, checker=checker, resume=True)
+    assert checker.calls == 1
+    assert json.loads((destination / "repair-state.json").read_bytes())["status"] == "failed"
 
 
 def test_frozen_feedback_must_cover_exact_original_report(source_run):

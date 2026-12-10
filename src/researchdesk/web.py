@@ -608,6 +608,10 @@ def read_completed_report(directory):
     citations = {}
     try:
         report, evidence, sources, metadata = load_run(directory)
+        if metadata.get("mode") in {"live", "repair_candidate"}:
+            published = (directory / "report.md").read_text(encoding="utf-8")
+            if not published.startswith(report + "\n\n## Evidence Ledger\n"):
+                raise RecoveryError("Saved draft differs from the published report.")
         if metadata.get("final_body_policy") is not None or (directory / "final-body-check.json").is_file():
             verify_completed(directory)
     except (ValueError, OSError, sqlite3.Error) as error:

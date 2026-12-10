@@ -4,8 +4,10 @@ import argparse
 import difflib
 import json
 import os
+import re
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 from dotenv import load_dotenv
@@ -17,7 +19,7 @@ from .report_constraints import check_body, policy as body_policy, counting_inst
 from .recovery import run_graph
 from .storage import RunLock, RecoveryError, atomic_text
 from .verification import (ModelJudge, VerificationError, assess, digest, failure_diagnostics,
-                           factuality_check, load_run, prepare, split_units, uncited_line)
+                           factuality_check, load_run, prepare, replay_assessment, split_units, uncited_line)
 
 REPAIR_PROMPT = """对上一份报告进行且仅进行一次证据绑定修订。
 保留原问题要求和已经有充分证据支持的关键事实，不能通过删除任务要求来提高分数。
@@ -88,8 +90,8 @@ def validate_body_limit(state, metadata, directory):
 
 VERIFICATION_TAIL_POLICY = 'repair-verification-tail-v1'
 FACT_RETENTION_POLICY = 'original-factual-lines-v1'
-REPAIR_STATE_VERSION = 3
-SUPPORTED_REPAIR_STATE_VERSIONS = {1, 2, REPAIR_STATE_VERSION}
+REPAIR_STATE_VERSION = 4
+SUPPORTED_REPAIR_STATE_VERSIONS = {1, 2, 3, REPAIR_STATE_VERSION}
 TAIL_FALLBACK_REASONS = {'insufficient_budget_for_repair_and_verification',
                          'repair_generation_stopped_for_verification_budget',
                          'candidate_output_truncated'}
@@ -198,11 +200,14 @@ def selection(original, candidate, *, fact_retention=False, repair_version=1):
         reasons.append("fewer_supported_units")
     if fact_retention and not factual_lines(original) <= factual_lines(candidate):
         reasons.append("original_factual_lines_changed")
-    if repair_version >= 2:
+    if repair_version >= 2 and original is not candidate:
         check = factuality_check(original, candidate, ignore_citations=repair_version >= 3)
         reasons.extend(reason for reason in check["reasons"] if reason in {
             "ambiguous_unchanged_units", "unchanged_unit_factuality_changed",
         })
+    if repair_version >= 4 and any(link["verdict"] == "contradicted"
+                                   for row in candidate["units"] for link in row["links"]):
+        reasons.append("contradicted_claim")
     if after["invalid_links"] or after["conflicted_units"]:
         reasons.append("invalid_or_conflicted_evidence")
     return dict(accepted=not reasons, reasons=reasons, review_required=True)
@@ -279,6 +284,8 @@ def fork_run(source, destination, *, budget_context=None, body_limit=None):
     atomic_text(destination / "run.json", json.dumps(metadata, ensure_ascii=False, indent=2))
     state = dict(version=REPAIR_STATE_VERSION, round_limit=1, rounds_used=0, checks_started=[], status="prepared",
                  verification_tail_policy=VERIFICATION_TAIL_POLICY,
+                 repair_thread_id=destination.name + ":repair-1",
+                 verification_hold_id=VERIFICATION_TAIL_POLICY + ":" + uuid4().hex,
                  fact_retention_policy=FACT_RETENTION_POLICY,
                  original_report_sha256=digest(report), source_run_directory=str(source.resolve()),
                  started_at=now(), repair_prompt_sha256=digest(prompt_text(REPAIR_PROMPT, "repair", metadata.get("report_policy"))))
@@ -318,8 +325,29 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
         original = (destination / "revisions" / "original.md").read_text(encoding="utf-8")
         if digest(original) != state["original_report_sha256"]:
             raise RecoveryError("Original repair snapshot changed.")
+        saved_hold_id = state.get("verification_hold_id")
+        tail_id = saved_hold_id or VERIFICATION_TAIL_POLICY + ":" + digest(str(destination.resolve()))
+        thread_id = state.get("repair_thread_id")
+        if thread_id is None:
+            checkpoint = destination / "checkpoints.sqlite3"
+            thread_id = destination.name + ":repair-1"
+            if checkpoint.is_file():
+                with closing(sqlite3.connect(checkpoint.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+                    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='checkpoints'").fetchone():
+                        threads = connection.execute(
+                            "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE '%:repair-1'"
+                        ).fetchall()
+                        if len(threads) > 1:
+                            raise RecoveryError("Repair checkpoints have ambiguous thread identities.")
+                        if threads:
+                            thread_id = threads[0][0]
+        if not isinstance(thread_id, str) or not thread_id.endswith(":repair-1"):
+            raise RecoveryError("Repair has an invalid checkpoint thread identity.")
+        if saved_hold_id is not None and not (
+                isinstance(saved_hold_id, str)
+                and re.fullmatch(VERIFICATION_TAIL_POLICY + ":[0-9a-f]{32}", saved_hold_id)):
+            raise RecoveryError("Repair has an invalid verification hold identity.")
         ledger = Ledger(destination, resume=True)
-        tail_id = VERIFICATION_TAIL_POLICY + ':' + digest(str(destination.resolve()))
         model_budget = None
         def save():
             atomic_text(state_path, json.dumps(state, ensure_ascii=False, indent=2))
@@ -345,6 +373,26 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                 save()
             judge = AuditedJudge(ledger, checker or ModelJudge(metadata["model"], prompt_version="v2"))
             model_budget = judge.model_budget
+            if model_budget is not None:
+                # Older forks keyed their single active earmark by absolute directory.
+                active = [hold["id"] for hold in budget_snapshot(ledger.store.conn).get("verification_holds", [])
+                          if hold["state"] == "active"]
+                if active:
+                    if saved_hold_id is None and len(active) == 1 and re.fullmatch(
+                            VERIFICATION_TAIL_POLICY + ":[0-9a-f]{64}", active[0]):
+                        tail_id = active[0]
+                    elif active != [tail_id]:
+                        raise RecoveryError("Repair has an invalid active verification hold.")
+
+            def check_feedback(payload, result):
+                if result.get("feedback_origin") != "frozen_baseline_evaluation":
+                    return replay_assessment(payload, result)
+                replayable = {key: result[key] for key in ("status", "units", "metrics")}
+                replayable.update(prompt_version=None, judge_prompt_sha256=None,
+                                  metric_scope="model-estimated line units; strict single-quote full support")
+                replay_assessment(payload, replayable)
+                return result
+
             def check(label, report, frozen=None):
                 payload, fingerprint = prepare(split_units(report), ledger.evidence, ledger.sources)
                 path = destination / "revisions" / (label + "-quality.json")
@@ -354,7 +402,7 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                         raise RecoveryError("Saved verification does not match the current evidence snapshot.")
                     if saved.get("prompt_sha256") != getattr(judge, "prompt_sha256", None):
                         raise RecoveryError("Saved verification uses a different judge prompt.")
-                    return saved["result"]
+                    return check_feedback(payload, saved["result"])
                 if label in state["checks_started"]:
                     raise RecoveryError("Previous verification outcome is uncertain; refusing automatic paid retry.")
                 if frozen is None:
@@ -368,12 +416,13 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                         save()
                         raise
                 else:
-                    result = frozen_feedback(report, frozen)
+                    result = check_feedback(payload, frozen_feedback(report, frozen))
                 atomic_text(path, json.dumps(dict(input_sha256=fingerprint, result=result,
                     prompt_sha256=getattr(judge, "prompt_sha256", None)), ensure_ascii=False, indent=2))
                 return result
             before = check("original", original, feedback_rows)
-            if selection(before, before)["accepted"] and (limit is None or state['original_body_constraints']['passed']):
+            if (selection(before, before, repair_version=state["version"])["accepted"]
+                    and (limit is None or state['original_body_constraints']['passed'])):
                 decision = dict(accepted=True, reasons=["already_meets_support_gate"], selected="original",
                                 review_required=True)
             else:
@@ -434,7 +483,7 @@ def repair_run(source, destination, *, feedback_rows=None, checker=None, graph_r
                         raise RecoveryError("Saved repair candidate changed.")
                 else:
                     result = graph_runner(ledger, prepared, ToolLimits(**metadata["tool_policy"]), metadata["model"],
-                                          thread_id=destination.name + ":repair-1", **options)
+                                          thread_id=thread_id, **options)
                     message = result["messages"][-1]
                     if message.response_metadata.get("finish_reason") == "length":
                         raise RepairDeferred("candidate_output_truncated")

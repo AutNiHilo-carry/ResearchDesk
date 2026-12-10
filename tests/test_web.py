@@ -102,6 +102,34 @@ def test_offline_demo_serves_assets_and_resolves_report_citations(tmp_path, monk
         assert client.post(f"/api/runs/{run_id}/resume").status_code == 409
 
 
+def test_ordinary_completed_web_run_rejects_a_divergent_draft(tmp_path):
+    from researchdesk.ledger import Ledger
+
+    run_id = "a" * 32
+    job = tmp_path / "jobs" / run_id
+    job.mkdir(parents=True)
+    web.save_json(job / "job.json", dict(mode="local", question="Fixture", created_at="2026-12-10T00:00:00Z"))
+    directory = tmp_path / "research" / run_id
+    ledger = Ledger(directory)
+    try:
+        source = ledger.add_source("Fixture", "fixture.txt", "Original claim.", "local")
+        evidence = ledger.add_evidence("Original claim", source["id"], "Original claim.")
+        ledger.save_report(f"Original claim. [{evidence['id']}]")
+    finally:
+        ledger.store.close()
+    web.save_json(directory / "run.json", dict(status="completed", mode="live", question="Fixture"))
+
+    with TestClient(web.create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        url = f"/api/runs/{run_id}"
+        assert client.get(url).status_code == 200
+        assert client.get(url + "/report.zip").status_code == 200
+        (directory / "draft.md").write_text(f"Unsaved claim. [{evidence['id']}]", encoding="utf-8")
+        assert client.get(url).status_code == 409
+        assert client.get(url + "/report.zip").status_code == 409
+        summary = client.get(url + "/run-summary.json")
+        assert summary.status_code == 200 and summary.json()["report_assurance"] is None
+
+
 PARK_WORKER_ON_REPORT = """
 import sys
 from pathlib import Path
