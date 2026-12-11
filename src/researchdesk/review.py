@@ -55,7 +55,14 @@ def build_packet(evaluation, dataset):
             name = Path(record["run_directory"]).name
             if not re.fullmatch("[0-9a-f]{32}", name):
                 raise VerificationError("Invalid research run identity.")
-            run = (evaluation / "tasks" / task_id / "research" / name).resolve()
+            root = evaluation / "tasks" / task_id / "research"
+            subdirectory = record.get("review_run_subdirectory")
+            if subdirectory is not None:
+                if subdirectory != "reviewed" or result.get("generation_contracts", {}).get(
+                        task_id, {}).get("version") != "standard-v1":
+                    raise VerificationError("Invalid review run subdirectory.")
+                root /= subdirectory
+            run = (root / name).resolve()
             if not run.is_relative_to(evaluation):
                 raise VerificationError("Research run escapes evaluation directory.")
             report, found_evidence, found_sources, manifest = load_run(run)

@@ -27,17 +27,25 @@ TASK_SUFFIX = ("\n仅使用附带的本地资料，不进行外部检索。正�
                "至少记录并引用一条资料中可确认的事实。")
 
 
+STANDARD_TASK_SUFFIX = (
+    "\nUse only the supplied local documents. Give a complete, concise report with inline "
+    "evidence citations. Record and cite at least one fact confirmed by the supplied sources."
+)
+
+
 def task_suffix(task):
     version = task.get('generation_contract', 'legacy')
-    if not isinstance(version, str) or version not in {'legacy', 'body-length-v1'}:
+    if not isinstance(version, str) or version not in {'legacy', 'body-length-v1', 'standard-v1'}:
         raise VerificationError('Unknown task generation contract.')
+    if version == 'standard-v1':
+        return STANDARD_TASK_SUFFIX
     return TASK_SUFFIX if version == 'legacy' else TASK_SUFFIX + '\n' + counting_instruction()
 
 
 def generation_contract_spec(task):
     suffix = task_suffix(task)
     spec = dict(version=task.get('generation_contract', 'legacy'), suffix_sha256=digest(suffix))
-    if spec['version'] != 'legacy':
+    if spec['version'] == 'body-length-v1':
         spec.update(constraint_policy=constraint_policy(), instruction=counting_instruction())
     return spec
 
@@ -151,6 +159,8 @@ def run_task(task, paths, directory, timeout):
     command = [sys.executable, "-m", "researchdesk.cli", question, "--local-only",
                "--output", str(research), "--max-tool-calls", "10", "--max-provider-requests", "0",
                "--tool-retries", "0"]
+    if task.get("disable_generation_thinking"):
+        command.append("--disable-generation-thinking")
     if task.get("context_strategy") is not None:
         command.extend(["--context-mode", task["context_strategy"]])
     if task.get("report_policy") is not None:
@@ -279,6 +289,9 @@ def assessment(record, batch_status):
 def application_assessment(record, batch_status):
     """A separate application check; never relabel historical model scores."""
     model = assessment(record, batch_status)['model_gate']
+    if record.get('generation_contract', {}).get('version') == 'standard-v1':
+        return dict(constraint_gate='not_applicable', application_gate=model if record.get(
+            'generation_status') == 'completed' else 'failed', human_review='pending', final_acceptance='pending')
     check = record.get('constraints')
     if check is None:
         constraint = 'not_checked'
@@ -367,7 +380,8 @@ def evaluate_batch(data, tasks, documents, artifact, *, runner=run_task, model_n
                         or record.get('question_sha256') != digest(expected_question)
                         or manifest.get('question') != expected_question):
                     raise VerificationError('Generation contract did not reach the recorded research question.')
-            record['constraints'] = check_body(report)
+            if contracts[task['id']]['version'] != 'standard-v1':
+                record['constraints'] = check_body(report)
             units = split_units(report)
         except Exception as error:
             record.update(generation_status="invalid_artifacts", error_type=type(error).__name__)
@@ -510,7 +524,9 @@ def saved_quality(evaluation, dataset, result):
     for task in packet['tasks']:
         if task.get('generation_status') == 'completed':
             recorded = next(row for row in result['tasks'] if row['task_id'] == task['task_id'])
-            if ('constraint_policy' in result or 'constraints' in recorded):
+            standard = result.get('generation_contracts', {}).get(task['task_id'], {}).get(
+                'version') == 'standard-v1'
+            if not standard and ('constraint_policy' in result or 'constraints' in recorded):
                 if result.get('constraint_policy') != constraint_policy() or recorded.get('constraints') != check_body(task['report']):
                     raise VerificationError('Saved body constraint differs from the frozen report or policy.')
         units.extend(task.get('units', []))

@@ -1,0 +1,97 @@
+{
+  "version": "research-tasks-v1",
+  "dataset_id": "upgrade-holdout-v1",
+  "scope": "Five newly authored tasks from fixed official-document summaries. Reserved from strategy tuning.",
+  "label_status": "project-authored, independent human review pending",
+  "thresholds": {
+    "citation_precision": 0.9,
+    "evidence_coverage": 0.6
+  },
+  "tasks": [
+    {
+      "id": "taskgroup_failure",
+      "question": "Python 3.11 的 TaskGroup 中，一个子任务抛出普通异常时，同组任务和最终异常如何处理？说明取消与 KeyboardInterrupt 的边界。",
+      "documents": [
+        "fixtures/upgrade-holdout-taskgroup_failure.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "说明普通异常触发对同组任务的取消，并等待任务结束。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明异常汇总，并明确 KeyboardInterrupt 或 SystemExit 有原样重抛的特殊规则。"
+        }
+      ]
+    },
+    {
+      "id": "git_ref_guard",
+      "question": "自动化更新 Git 分支时，怎样防止覆盖并发更新？批量更新时读者是否一定同时看到所有引用的新值？",
+      "documents": [
+        "fixtures/upgrade-holdout-git_ref_guard.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "说明传入旧对象 ID 作为条件。"
+        },
+        {
+          "id": "fact_2",
+          "description": "区分批量事务的提交检查和并发读者可能观察到部分变化。"
+        }
+      ]
+    },
+    {
+      "id": "sqlite_busy_handler",
+      "question": "连接池里设置一次 SQLite busy_timeout 能覆盖所有连接吗？它会如何影响已有的自定义 busy handler？",
+      "documents": [
+        "fixtures/upgrade-holdout-sqlite_busy_handler.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "指出处理程序按连接管理，应逐连接核查。"
+        },
+        {
+          "id": "fact_2",
+          "description": "指出设置 busy_timeout 可能覆盖该连接原有处理程序。"
+        }
+      ]
+    },
+    {
+      "id": "postgres_pitr_window",
+      "question": "PostgreSQL 18 做时间点恢复需要保留哪些材料？若目标落在当前基础备份执行期间，该怎么选备份？",
+      "documents": [
+        "fixtures/upgrade-holdout-postgres_pitr_window.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "说明基础备份与至目标点的连续 WAL。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明使用更早的备份处理落在当前备份期间的目标。"
+        }
+      ]
+    },
+    {
+      "id": "http_stale_revalidate",
+      "question": "已有缓存响应过期且带 must-revalidate，此时源站不可达，还能用缓存响应满足请求吗？说明何时才能复用。",
+      "documents": [
+        "fixtures/upgrade-holdout-http_stale_revalidate.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "说明过期后必须成功验证才可复用。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明源站断开时返回错误，504 是有条件的通常选择。"
+        }
+      ]
+    }
+  ]
+}
