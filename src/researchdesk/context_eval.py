@@ -7,12 +7,15 @@ import sqlite3
 from pathlib import Path
 from uuid import uuid4
 from dotenv import load_dotenv
-from .context_policy import POLICY_VERSION, STRATEGIES, verify_saved_input
+from .context_policy import POLICY_VERSION, verify_saved_input
 from .ledger import now
 from .storage import atomic_text
 from .task_eval import TASK_SUFFIX, evaluate_batch, load_taskset, run_task, summary
 from .task_grading import TASK_PROMPT
 from .verification import SYSTEM_PROMPT_V2, VerificationError, digest
+
+
+STRATEGIES = ("full", "catalog")
 
 
 def code_fingerprints():

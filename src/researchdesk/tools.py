@@ -1,5 +1,6 @@
 """Research tools behind the application-side Tool Policy layer."""
 import json
+from .context_policy import PAGE_CHARS, verify_durable_context
 from urllib.parse import urlsplit
 import httpx
 from langchain_core.tools import tool
@@ -26,6 +27,10 @@ class SearchArgs(Arguments):
 
 class ReadArgs(Arguments):
     source_id: str = Field(pattern=r"^S[0-9a-f]{16}$")
+
+
+class PageArgs(ReadArgs):
+    start: int = Field(default=0, ge=0)
 
 
 class EvidenceArgs(ReadArgs):
@@ -80,9 +85,15 @@ class ResearchTools:
         self.ledger, self.api_key = ledger, api_key
         self.search_context_policy = bind_policy(ledger)
         self.inspection_policy = bind_inspection(ledger)
+        manifest_path = ledger.directory / "run.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        with ledger.store.lock:
+            self.enhanced_context = verify_durable_context(ledger.store.conn, manifest.get("context_policy"))
         specs = {
             "search_sources": ToolSpec(SearchArgs, self.search, read_only=True, cacheable=True),
-            "read_source": ToolSpec(ReadArgs, self.read, read_only=True, cacheable=True),
+            "read_source": ToolSpec(PageArgs if self.enhanced_context else ReadArgs,
+                                    self.read_page if self.enhanced_context else self.read,
+                                    read_only=True, cacheable=True),
             "record_evidence": ToolSpec(EvidenceArgs, self.record, read_only=False),
         }
         if self.inspection_policy is not None:
@@ -149,6 +160,23 @@ class ResearchTools:
             raise ToolFailure("invalid_result", "Extract URL or content does not match the requested source.")
         return self.ledger.add_source(source["title"], source["location"], row.raw_content[:24000])
 
+    def read_page(self, source_id, start=0):
+        source = self.ledger.sources.get(source_id)
+        if source is None or source["kind"] != "local":
+            raise ToolFailure("unknown_source", "Use an imported source ID from the catalog.")
+        body = source["content"]
+        if start >= len(body):
+            raise ToolFailure("invalid_offset", "Start must be within the saved source.")
+        end = min(start + PAGE_CHARS, len(body))
+        # Keep a nearby line boundary when it does not result in a tiny page.
+        if end < len(body):
+            boundary = body.rfind("\n", start + PAGE_CHARS // 2, end)
+            if boundary != -1:
+                end = boundary + 1
+        return dict(id=source_id, sha256=source["sha256"], title=source["title"], start=start,
+                    end=end, total_chars=len(body), next_start=end if end < len(body) else None,
+                    content=body[start:end])
+
     def record(self, claim, source_id, snippet):
         try:
             return self.ledger.add_evidence(claim, source_id, snippet)
@@ -180,5 +208,11 @@ def build_tools(ledger, api_key, *, runtime=None):
         """Inspect complete draft length and show cited quotes. Never proves support or saves a report."""
         return runtime.executor.execute('inspect_report',{'report':report})
 
-    return [search_sources, read_source, record_evidence]+([inspect_report] if runtime.inspection_policy is not None else [])
+    @tool("read_source")
+    def read_source_page(source_id: str, start: int = 0) -> dict:
+        """Read a bounded fragment by source ID and zero-based character offset."""
+        return runtime.executor.execute("read_source", {"source_id": source_id, "start": start})
+
+    reader = read_source_page if runtime.enhanced_context else read_source
+    return [search_sources, reader, record_evidence]+([inspect_report] if runtime.inspection_policy is not None else [])
 

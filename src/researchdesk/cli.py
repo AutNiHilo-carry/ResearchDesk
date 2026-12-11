@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from .ledger import CitationValidationError, Ledger, now
 from .policy import ToolLimits
 from .storage import RecoveryError, RunLock, atomic_text
-from .context_policy import prepare_input, verify_saved_input
+from .context_policy import (STRATEGIES, prepare_input, verify_completed_context, verify_durable_context, verify_saved_input)
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
 from .report_policy import POLICY_VERSIONS, policy_spec
 from .search_context import policy_spec as search_context_spec,verify_completed_policy
@@ -43,7 +43,7 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--doctor", action="store_true")
     parser.add_argument("--document", action="append", default=[], type=Path)
     parser.add_argument("--local-only", action="store_true", help="allow only imported documents and evidence tools")
-    parser.add_argument("--context-mode", choices=["full", "catalog"], help="imported source presentation (default: full)")
+    parser.add_argument("--context-mode", choices=STRATEGIES, help="imported source presentation (default: full)")
     parser.add_argument("--disable-generation-thinking", action="store_true",
                         help="Disable thinking in the generation model for this live run")
     parser.add_argument("--report-policy", choices=POLICY_VERSIONS, help="writing contract (default: unchanged v1)")
@@ -102,8 +102,8 @@ def main(argv=None, *, model_name=None, run_id=None):
         parser.error("provide a research question, --demo or --resume RUN_ID")
     if args.local_only and (not args.document or args.demo):
         parser.error("--local-only requires --document and cannot be used with --demo")
-    if args.context_mode == "catalog" and not args.local_only:
-        parser.error("--context-mode catalog requires --local-only and imported documents")
+    if args.context_mode in {"catalog", "enhanced"} and not args.local_only:
+        parser.error("Catalog and enhanced context require --local-only and imported documents")
     if args.demo and args.context_mode is not None:
         parser.error("--context-mode is for live research, not --demo")
     if args.demo and args.max_model_calls is not None:
@@ -130,6 +130,7 @@ def main(argv=None, *, model_name=None, run_id=None):
                 if (metadata.get("response") or {}).get("finish_reason") == "length":
                     raise RecoveryError("The saved report was truncated by the model output limit.")
                 verify_completed_policy(directory)
+                verify_completed_context(directory, metadata.get("context_policy"))
                 verify_completed_inspection(directory)
                 verify_final_body(directory)
                 print(f"Report: {directory / 'report.md'} (already completed)")
@@ -194,6 +195,8 @@ def main(argv=None, *, model_name=None, run_id=None):
             initial = json.loads((directory / "input.json").read_text(encoding="utf-8"))
             verify_saved_input(initial, metadata.get("context_policy"))
             metadata["resume_count"] += 1
+        with ledger.store.transaction() as connection:
+            verify_durable_context(connection, metadata.get("context_policy"), bind=not args.resume)
         print(f"Run ID: {directory.name}", flush=True)
         metadata.update(status="running", last_started_at=now())
         metadata.pop("error_type", None)

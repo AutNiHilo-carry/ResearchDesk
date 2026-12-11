@@ -71,7 +71,9 @@ def model_calls(events):
         known = status == "completed" and isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0
             for key in ("input_tokens", "output_tokens", "total_tokens"))
         role = next((row["model_role"] for _, row in rows if row.get("model_role") in {"repair_verification", "context_summarization"}), "generation")
+        input_chars = starts[0][1].get("message_content_chars") if len(starts) == 1 else None
         calls.append(dict(model_call_id=call_id, status=status, first_event_id=rows[0][0], model_role=role,
+            message_content_chars=input_chars if type(input_chars) is int and input_chars >= 0 else None,
             usage={key: usage[key] for key in ("input_tokens", "output_tokens", "total_tokens")} if known else None,
             elapsed_ms=terminal.get("elapsed_ms") if type(terminal.get("elapsed_ms")) is int and terminal["elapsed_ms"] >= 0 else None))
     return calls
@@ -204,7 +206,13 @@ def inspect_run(directory):
         for label in state.get("checks_started", []):
             if label in {"original", "candidate"} and not (directory / "revisions" / (label + "-quality.json")).is_file():
                 issue("verification_outcome_uncertain")
+    context = manifest.get("context_policy") or {}
+    context_view = {key: context[key] for key in ("strategy", "policy_version", "initial_chars")
+                    if key in context and (key == "strategy" and context[key] in ("full", "catalog", "enhanced")
+                        or key == "policy_version" and context[key] in ("imported-sources-v1", "imported-source-pages-v1")
+                        or key == "initial_chars" and type(context[key]) is int and context[key] >= 0)}
     return dict(schema_version=1, run_id=directory.name, manifest_sha256=digest(manifest_text),
+        context_policy=context_view,
         manifest_stable_during_read=same_manifest, database_snapshot="single_read_transaction",
         cross_file_snapshot="manifest/report are outside the database transaction; active runs may change",
         run=dict(status=manifest.get("status"), model=manifest.get("model"), mode=manifest.get("mode"),

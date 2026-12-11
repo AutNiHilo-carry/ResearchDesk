@@ -154,7 +154,8 @@ class BudgetCallbacks(BaseCallbackHandler):
             self.budget.admit(call_id, role)
         with self.lock:
             self.active[call_id] = (role, time.monotonic())
-        self.event("model_started", call_id, role)
+        input_chars = sum(len(str(message.content)) for batch in messages for message in batch)
+        self.event("model_started", call_id, role, message_content_chars=input_chars)
 
     def on_llm_end(self, response, *, run_id, **kwargs):
         call_id = str(run_id)

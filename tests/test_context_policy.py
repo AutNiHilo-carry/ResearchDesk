@@ -96,3 +96,37 @@ def test_catalog_requires_local_document_scope(monkeypatch):
     with pytest.raises(SystemExit) as error:
         cli.main()
     assert error.value.code == 2
+
+
+def test_enhanced_pages_bind_policy_keep_full_sources_and_reuse_receipt(tmp_path):
+    from researchdesk.context_policy import PAGE_CHARS, verify_durable_context
+    from researchdesk.tools import build_tools
+
+    ledger = Ledger(tmp_path / "enhanced")
+    try:
+        body = ("a" * 95 + " exact fact\n") * 100
+        source = ledger.add_source("Source", "fixture://source", body, "local")
+        initial, policy = prepare_input("Question", [source], "enhanced")
+        verify_saved_input(initial, policy)
+        assert body not in initial["messages"][0]["content"]
+        manifest = ledger.directory / "run.json"
+        manifest.write_text(json.dumps({"context_policy": policy}), encoding="utf-8")
+        with ledger.store.transaction() as connection:
+            assert verify_durable_context(connection, policy, bind=True)
+        runtime = ResearchTools(ledger, "", limits=ToolLimits(max_provider_requests=0),
+                                allowed_tools=["read_source", "record_evidence"])
+        reader = next(tool for tool in build_tools(ledger, "", runtime=runtime) if tool.name == "read_source")
+        assert "start" in reader.args
+        args = {"source_id": source["id"]}
+        page = runtime.executor.execute("read_source", args, operation_id="first")
+        assert page["content"] == body[:page["end"]] and 0 < page["end"] <= PAGE_CHARS
+        assert runtime.executor.execute("read_source", args, operation_id="first") == page
+        args["start"] = page["next_start"]
+        following = runtime.executor.execute("read_source", args, operation_id="second")
+        assert following["content"] == body[following["start"]:following["end"]]
+        assert ledger.sources[source["id"]]["content"] == body
+        manifest.write_text(json.dumps({"context_policy": dict(policy, strategy="catalog")}), encoding="utf-8")
+        with pytest.raises(RecoveryError, match="durable binding"):
+            ResearchTools(ledger, "")
+    finally:
+        ledger.store.close()

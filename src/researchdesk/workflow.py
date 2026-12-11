@@ -10,6 +10,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from .cli import main as research_main, POLICY_OPTIONS
 from .policy import ToolLimits
+from .context_policy import STRATEGIES
 from .inspect_run import inspect_run, markdown as diagnostic_markdown
 from .ledger import now
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
@@ -50,7 +51,7 @@ def create_workflow(directory, question, documents, *, model, local_only=False, 
         raise RecoveryError("Workflow tool limits must be a validated ToolLimits instance.")
     if not question.strip() or type(maximum) is not int or not 0 <= maximum <= 1000:
         raise RecoveryError("Workflow needs a question and a model call limit of 0..1000.")
-    if context_mode not in {"full", "catalog"} or (local_only and not documents) or (context_mode == "catalog" and not local_only):
+    if context_mode not in STRATEGIES or (local_only and not documents) or (context_mode != "full" and not local_only):
         raise RecoveryError("Catalog needs local-only imported sources.")
     if len(documents) > 4:
         raise RecoveryError("Workflow currently supports at most four imported documents.")
@@ -422,7 +423,7 @@ def main():
     modes.add_argument("--check-result", type=Path, help="Offline check of saved support and unchanged-row factual labels")
     parser.add_argument("--document", type=Path, action="append", default=[])
     parser.add_argument("--local-only", action="store_true")
-    parser.add_argument("--context-mode", choices=["full", "catalog"])
+    parser.add_argument("--context-mode", choices=STRATEGIES)
     parser.add_argument("--report-policy", choices=POLICY_VERSIONS)
     parser.add_argument('--search-context',choices=['full','preview'])
     parser.add_argument("--max-model-calls", type=int)

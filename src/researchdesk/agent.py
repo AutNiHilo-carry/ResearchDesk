@@ -9,6 +9,7 @@ from .tools import ResearchTools, build_tools
 from .model_budget import BudgetCallbacks, budget_snapshot, model_budget_for
 from .report_policy import bound_prompt
 from .search_context import PREVIEW_HINT
+from .context_policy import ENHANCED_HINT
 from .draft_inspection import HINT as DRAFT_HINT, FINAL_TURN_HINT, FINAL_TURN_VERSION
 from .storage import RecoveryError
 from .report_constraints import counting_instruction
@@ -115,6 +116,8 @@ def build_agent(ledger, limits=None, *, checkpointer=None, model_name=None, allo
     prompt = PROMPT
     if allowed_tools is not None and "search_sources" not in allowed_tools:
         prompt += "\n本次为本地资料限定模式。只使用 Imported sources 和 read_source，禁止外部检索；证据不足就保留结论。"
+    if runtime.enhanced_context:
+        prompt += '\n' + ENHANCED_HINT
     if runtime.search_context_policy['mode']=='preview':
         prompt += '\n'+PREVIEW_HINT
     if runtime.inspection_policy is not None and 'inspect_report' in visible:
