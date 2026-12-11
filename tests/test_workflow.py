@@ -411,6 +411,13 @@ def test_offline_workflow_cli_rechecks_selected_candidate_factuality(
         candidate_root = root / "candidate" / state["candidate_run_id"]
         scored_path = candidate_root / "revisions" / "candidate-quality.json"
         assert scored_path.is_file()
+        if candidate_label == "rewritten":
+            review_path = Path(state["diagnostics"]) / "repair-review.json"
+            review = json.loads(review_path.read_bytes())
+            assert review["status"] == "diagnostic_only"
+            assert review["changed_fact_review"][0]["text"].startswith("A fact.")
+            assert review["changed_fact_review"][0]["correction_leads"] == []
+            assert review_path.with_suffix(".md").is_file()
         if candidate_label == "replacement_not_applicable":
             from researchdesk.repair_diagnostics import diagnose
 

@@ -27,11 +27,29 @@ EXTRA = {
 }
 
 
+SPLIT_GUIDANCE = """
+交付前逐行自检：有引用的一行只能陈述该摘录支持的事实，引用紧跟事实句。操作建议另起一行。建议如果依赖事实或包含条件，把可核查的事实及其限定条件保留在有引用的独立行。对没有证据的保证或因果关系直接回答无法确认。
+版式示例，仅示意结构，不得复用示例内容或编号：
+抽样每批最多 20 项。[E0000000000000000]
+建议先用小批量试跑。
+现有资料无法确认试跑能消除所有失败。
+"""
+POLICY_VERSIONS = ("v1", "v2", "split-v1")
+
+
 def policy_spec(version="v1"):
-    if version not in {"v1", "v2"}:
+    if version not in POLICY_VERSIONS:
         raise RecoveryError("Unknown report-writing policy version.")
-    return dict(version=version, generation_sha256=digest(EXTRA["generation"] if version == "v2" else ""),
-                repair_sha256=digest(EXTRA["repair"] if version == "v2" else ""))
+    return dict(version=version, generation_sha256=digest(_instructions("generation", version)),
+                repair_sha256=digest(_instructions("repair", version)))
+
+
+def _instructions(stage, version):
+    if version == "v1":
+        return ""
+    if version == "split-v1":
+        return EXTRA[stage] + SPLIT_GUIDANCE
+    return EXTRA[stage]
 
 
 def validate_spec(spec):
@@ -44,7 +62,7 @@ def prompt_text(base, stage, spec=None):
     if stage not in EXTRA:
         raise RecoveryError("Unknown report-writing prompt stage.")
     version = validate_spec(spec) if spec is not None else "v1"
-    return base if version == "v1" else base + "\n" + EXTRA[stage]
+    return base if version == "v1" else base + "\n" + _instructions(stage, version)
 
 
 def bound_prompt(ledger, base, stage):

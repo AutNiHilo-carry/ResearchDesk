@@ -13,7 +13,7 @@ from .policy import ToolLimits
 from .storage import RecoveryError, RunLock, atomic_text
 from .context_policy import prepare_input, verify_saved_input
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
-from .report_policy import policy_spec
+from .report_policy import POLICY_VERSIONS, policy_spec
 from .search_context import policy_spec as search_context_spec,verify_completed_policy
 from .draft_inspection import policy_spec as draft_inspection_spec, verify_completed_policy as verify_completed_inspection
 from .final_body_gate import (FinalBodyRejected, policy_spec as final_body_spec,
@@ -46,7 +46,7 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--context-mode", choices=["full", "catalog"], help="imported source presentation (default: full)")
     parser.add_argument("--disable-generation-thinking", action="store_true",
                         help="Disable thinking in the generation model for this live run")
-    parser.add_argument("--report-policy", choices=["v1", "v2"], help="writing contract (default: unchanged v1)")
+    parser.add_argument("--report-policy", choices=POLICY_VERSIONS, help="writing contract (default: unchanged v1)")
     parser.add_argument('--draft-inspection-limit',type=int,help='Opt-in inspect_report feedback limit; no semantic acceptance')
     parser.add_argument('--draft-inspection-final-turn', action='store_true',
                         help='Use the last budgeted model turn to write the report without tools')

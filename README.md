@@ -57,6 +57,12 @@ python -m venv .venv
 
 真实研究使用 DeepSeek，网页搜索另需 Tavily。请求次数可设上限，运行会产生费用。 [配置、命令与恢复](docs/quickstart.md#可选真实研究)
 
+### 修订复核
+
+受检工作流完成后，打开 `summary.md`。若结果是 `needs_review`，从摘要进入 `repair-review.md`，对照原稿里被改写或删去的事实、候选位置和证据摘录。诊断使用已有评分，可离线生成。审阅时检查纠错是否得到原文支持，以及原来成立的限定条件是否保留。
+
+命令行可用 `--report-policy split-v1` 试用事实与建议分行的写作策略，默认策略仍为 `v1`。小样本中观察到了版式改善，修订稿仍需通过原有的事实保留门槛。 [修订规则与离线诊断](docs/report-repair.md)
+
 ## 验证与边界
 
 - **工程验证。** Windows / Python 3.11 上，提交 `1b3acf6` 的全量离线回归、故障证据归档和 wheel 安装检查已通过。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/47327531070) · [wheel 验收](docs/wheel-installation.md)

@@ -69,6 +69,34 @@ def test_negation_spacing_punctuation_and_paraphrases_do_not_become_exact_matche
     assert eid in result['inventory']['disappeared_ids']
 
 
+def test_changed_fact_review_locates_correction_and_keeps_deleted_fact_visible():
+    def row(unit_id, text, evidence_id, verdict):
+        return dict(unit_id=unit_id, text=text, factual=True, citations=[evidence_id],
+                    covered=verdict == 'supported', source_conflict=False,
+                    links=[dict(evidence_id=evidence_id, verdict=verdict)])
+
+    a, b, c = 'E' + 'a' * 16, 'E' + 'b' * 16, 'E' + 'c' * 16
+    old = dict(units=[
+        row('U1', f'Incorrect condition [{a}]', a, 'contradicted'),
+        row('U2', f'Important exception [{b}]', b, 'supported'),
+        row('U3', f'Kept fact [{b}]', b, 'supported'),
+    ])
+    new = dict(units=[
+        row('U1', f'Corrected condition [{a}]', a, 'supported'),
+        row('U2', f'Other claim using the same quote [{b}]', b, 'supported'),
+        row('U3', f'Kept fact [{c}]', c, 'supported'),
+    ])
+
+    changes = diagnostic.changed_fact_review(old, new)
+    assert [change['unit_id'] for change in changes] == ['U1', 'U2']
+    assert changes[0]['correction_leads'] == [
+        dict(unit_id='U1', text=new['units'][0]['text'], evidence_ids=[a]),
+    ]
+    assert changes[1]['original_covered']
+    assert changes[1]['correction_leads'] == []
+    assert diagnostic.changed_fact_review(old, None) is None
+
+
 def test_ambiguous_literal_matches_and_shared_ids_remain_explicit(source_run,tmp_path):
     directory,eid,_=build(source_run,tmp_path,lambda a,b:f'事实A。\n事实A。[{a}]\n事实B。[{b}]')
     result=diagnostic.diagnose(directory)

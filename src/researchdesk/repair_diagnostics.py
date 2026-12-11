@@ -9,7 +9,7 @@ from .citations import CITATION
 from .inference import inputs
 from .repair import validate_body_limit, validate_budget_context
 from .storage import atomic_text
-from .verification import VerificationError, SYSTEM_PROMPT_V2, digest, prepare, assess, factuality_check
+from .verification import VerificationError, SYSTEM_PROMPT_V2, digest, prepare, assess, factuality_check, uncited_line
 
 VERSION = 'repair-citation-diff-v1'
 
@@ -40,6 +40,31 @@ def saved_labels(raw, units, evidence, sources):
     if canonical(dict(units=checked['units'],metrics=checked['metrics']))!=canonical(dict(units=saved['units'],metrics=saved['metrics'])):
         raise VerificationError('Saved repair rows, coverage or metrics are inconsistent.')
     return checked
+
+
+def changed_fact_review(original, candidate):
+    """Queue exact-text retention gaps using only the validated saved labels."""
+    if original is None or candidate is None:
+        return None
+    retained = {uncited_line(row['text']) for row in candidate['units']
+                if row['factual'] or row['citations']}
+    rows = []
+    for row in original['units']:
+        if not (row['factual'] or row['citations']) or uncited_line(row['text']) in retained:
+            continue
+        contradicted = sorted(link['evidence_id'] for link in row['links']
+                              if link['verdict'] == 'contradicted')
+        leads = []
+        for new in candidate['units']:
+            if not new['covered'] or new['source_conflict']:
+                continue
+            shared = sorted(link['evidence_id'] for link in new['links']
+                            if link['verdict'] == 'supported' and link['evidence_id'] in contradicted)
+            if shared:
+                leads.append(dict(unit_id=new['unit_id'], text=new['text'], evidence_ids=shared))
+        rows.append(dict(unit_id=row['unit_id'], text=row['text'], original_covered=row['covered'],
+                         original_links=row['links'], correction_leads=leads))
+    return rows
 
 
 def _diagnose_snapshot(directory):
@@ -99,6 +124,7 @@ def _diagnose_snapshot(directory):
         factuality_check=factuality_check(old_quality, new_quality, ignore_citations=state['version'] >= 3),
         original_body_constraints=state.get('original_body_constraints'),
         candidate_body_constraints=state.get('candidate_body_constraints'),
+        changed_fact_review=changed_fact_review(old_quality, new_quality),
         saved_selection=state.get('selection'),inventory=inventory,original_units=rows,
         candidate_units=[dict(**row,saved_label=new_labels.get(row['unit_id'])) for row in candidate],
         evidence={eid:dict(source_id=evidence[eid]['source_id'],snippet=evidence[eid]['snippet']) for eid in sorted(old_ids|new_ids)},
@@ -178,6 +204,23 @@ def markdown(result):
             lines += [f"原稿 {change['original_unit']} → 候选 {change['candidate_unit']}，"
                       f"factual {change['original_factual']} → {change['candidate_factual']}", '']
             lines += literal(change['text'])
+    rows = result.get('changed_fact_review')
+    lines += ["## 事实行变动复核", '', "检查原稿中的断言是否应纠正、是否遗漏仍成立的条件。相同证据编号只用于定位，需人工比较正文与摘录。", '']
+    if rows is None:
+        lines += ["两版的保存评分齐全后才能列出复核项。", '']
+    elif not rows:
+        lines += ["未发现事实保留规则所定义的原文缺失。", '']
+    else:
+        for row in rows:
+            lines += [f"原稿 {row['unit_id']} · 原评分覆盖 {row['original_covered']}", ''] + literal(row['text'])
+            for link in row['original_links']:
+                lines += [f"- {link['evidence_id']} ? {link['verdict']}"]
+            lines += ['']
+            for lead in row['correction_leads']:
+                lines += [f"候选 {lead['unit_id']} · 同一摘录由矛盾改为支持" + " (" + ', '.join(lead['evidence_ids']) + ")", '']
+                lines += literal(lead['text'])
+            if not row['correction_leads']:
+                lines += ["未找到符合条件的候选定位，核对原事实是否被改写或删去。", '']
     if result['inventory'] is not None:
         inventory=result['inventory']
         lines+=['候选全文不再引用的编号（不等于事实已删除）：'+', '.join(inventory['disappeared_ids']), '']

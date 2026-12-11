@@ -24,6 +24,25 @@ def test_shipped_v1_generation_and_repair_prompts_remain_frozen():
     assert prompt_text(REPAIR_PROMPT, "repair", policy_spec("v1")) == REPAIR_PROMPT
 
 
+def test_split_policy_binds_both_prompts_without_changing_v2(tmp_path):
+    ledger = Ledger(tmp_path / "run")
+    try:
+        set_policy(ledger.directory, "split-v1")
+        candidate = policy_spec("split-v1")
+        baseline = policy_spec("v2")
+        for stage, base in [("generation", PROMPT), ("repair", REPAIR_PROMPT)]:
+            original = prompt_text(base, stage, baseline)
+            revised = bound_prompt(ledger, base, stage)
+            assert revised.startswith(original)
+            assert revised != original
+            assert candidate[stage + "_sha256"] != baseline[stage + "_sha256"]
+        set_policy(ledger.directory, "v2")
+        with pytest.raises(RecoveryError, match="pinned run policy"):
+            bound_prompt(ledger, REPAIR_PROMPT, "repair")
+    finally:
+        ledger.store.close()
+
+
 def test_policy_and_actual_prompt_are_pinned_and_cannot_be_swapped_on_resume(tmp_path):
     ledger = Ledger(tmp_path / "run")
     try:

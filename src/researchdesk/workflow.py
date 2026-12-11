@@ -14,7 +14,7 @@ from .inspect_run import inspect_run, markdown as diagnostic_markdown
 from .ledger import now
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
 from .repair import FACT_RETENTION_POLICY, SUPPORTED_REPAIR_STATE_VERSIONS, repair_run, selection
-from .report_policy import policy_spec
+from .report_policy import POLICY_VERSIONS, policy_spec
 from .search_context import policy_spec as search_context_spec,validate_spec as validate_search_context
 from .storage import RecoveryError, RunLock, atomic_text
 from .verification import (SYSTEM_PROMPT_V2, VerificationInputTooLarge, assess, digest,
@@ -241,7 +241,7 @@ def check_result(directory, output):
     return verdict
 
 
-def write_diagnostics(directory, state):
+def write_diagnostics(directory, state, result=None):
     destination = directory / "diagnostics" / uuid4().hex
     exported = False
     for name, category, run_id in (("research", "research", state.get("source_run_id")),
@@ -255,6 +255,18 @@ def write_diagnostics(directory, state):
             atomic_text(destination / (name + ".json"), json.dumps(diagnosis, ensure_ascii=False, indent=2))
             atomic_text(destination / (name + ".md"), diagnostic_markdown(diagnosis))
             exported = True
+    if result is not None and result['status'] == 'needs_review':
+        from .repair_diagnostics import diagnose, markdown as repair_markdown
+        candidate = owned_run(directory, "candidate", state["candidate_run_id"])
+        try:
+            review = diagnose(candidate)
+        except (VerificationError, RecoveryError, OSError, KeyError, ValueError) as error:
+            review = dict(status='unavailable', error_type=type(error).__name__, api_requests=0)
+        destination.mkdir(parents=True, exist_ok=True)
+        atomic_text(destination / 'repair-review.json', json.dumps(review, ensure_ascii=False, indent=2))
+        if review['status'] == 'diagnostic_only':
+            atomic_text(destination / 'repair-review.md', repair_markdown(review))
+        exported = True
     return str(destination) if exported else None
 
 
@@ -353,7 +365,7 @@ def run_workflow(directory, *, research_runner=research_main, repair_runner=repa
                 state.update(phase="diagnostics", status="repair_completed")
                 save()
             result = assemble(directory, state)
-            diagnostics = write_diagnostics(directory, state)
+            diagnostics = write_diagnostics(directory, state, result)
             state.update(phase="done", result=result, diagnostics=diagnostics, completed_at=now())
             return finish_attempt(result["status"], 0 if result["status"] == "model_support_gate_passed" else 3)
         except KeyboardInterrupt:
@@ -389,6 +401,10 @@ def summary(state):
         lines += [f"待检查原因：{state['reason']}", ""]
     if state.get("diagnostics"):
         lines += [f"运行诊断：{state['diagnostics']}", ""]
+    if result.get('status') == 'needs_review' and state.get('diagnostics'):
+        review = Path(state['diagnostics']) / 'repair-review.md'
+        if review.is_file():
+            lines += [f"修订复核材料：{review}", ""]
     if result:
         lines += [f"选择：{result['selected']}；修订轮数：{result['repair_rounds']}。",
                   f"可供复核的报告：{result['selected_report']}",
@@ -407,7 +423,7 @@ def main():
     parser.add_argument("--document", type=Path, action="append", default=[])
     parser.add_argument("--local-only", action="store_true")
     parser.add_argument("--context-mode", choices=["full", "catalog"])
-    parser.add_argument("--report-policy", choices=["v1", "v2"])
+    parser.add_argument("--report-policy", choices=POLICY_VERSIONS)
     parser.add_argument('--search-context',choices=['full','preview'])
     parser.add_argument("--max-model-calls", type=int)
     parser.add_argument("--output", type=Path)
