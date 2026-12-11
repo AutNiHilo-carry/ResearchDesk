@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 from .policy import ToolLimits
 from .report_constraints import check_body, policy as constraint_policy
-from .review import blank_review, build_packet, export_review, fingerprint, reading_guide
+from .review import blank_review, build_packet, export_review, fingerprint, reading_guide, review_run
 from .storage import atomic_text
 from .task_eval import check_saved_result, quality_metrics, result_gate
 from .task_grading import grade_tasks
@@ -56,7 +56,7 @@ def statistics(result, packet, evaluation):
                    recorded_elapsed_seconds=seconds(record.get('elapsed_seconds')),
                    tool_policy=None, model_call_limit=None, resume_count=None)
         if task['generation_status']=='completed':
-            run = evaluation/'tasks'/task['task_id']/'research'/Path(record['run_directory']).name
+            run = review_run(evaluation, task['task_id'], record, result)
             raw = (run/'run.json').read_bytes()
             metadata = json.loads(raw)
             hashes[task['task_id']] = sha(raw)
@@ -147,7 +147,10 @@ def validate_content(root):
         rubric=grade_tasks(dict(tasks=[dict(task_id=task['task_id'],report=task['report'],criteria=task['criteria'])]),
             lambda _:dict(tasks=[dict(task_id=task['task_id'],criteria=record['rubric']['criteria'])]))[task['task_id']]
         require(fingerprint(rubric)==fingerprint(record['rubric']), 'Business labels do not recompute.')
-        if 'constraints' in record or 'constraint_policy' in evaluation:
+        standard = record.get('generation_contract', {}).get('version') == 'standard-v1'
+        if standard:
+            require('constraints' not in record, 'Unexpected body constraints for standard report.')
+        elif 'constraints' in record or 'constraint_policy' in evaluation:
             require(evaluation.get('constraint_policy')==constraint_policy()
                     and record.get('constraints')==check_body(task['report']), 'Body constraints do not recompute.')
     payload,input_hash=prepare(units,evidence,sources)
@@ -274,7 +277,7 @@ def create_delivery(evaluation,dataset,output):
         (stage/'reports').mkdir()
         for number,task in enumerate(packet['tasks'],1):
             record=records[task['task_id']]
-            row={k:record[k] for k in ('task_id','generation_status','success','rubric','quality','constraints') if k in record}
+            row={k:record[k] for k in ('task_id','generation_status','success','rubric','quality','constraints','generation_contract') if k in record}
             row['generation_metrics']=dict(provider_requests=(record.get('generation_metrics') or {}).get('provider_requests'))
             curated['tasks'].append(row)
             if task['generation_status']=='completed':

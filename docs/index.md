@@ -11,6 +11,8 @@
 | 研究质量 | [阶段结果](status-20261123-quality.md) · [评分与人工验收边界](model-assessment-boundary.md) |
 | 项目方向 | [方向约束](direction.md) · [交付机制快照](status-20261123.md) |
 
+[最终升级报告与源码学习路线](upgrade-final-20261211.md)
+
 ## 运行与交付
 
 - 两道不同任务在同一发布门槛下开启和关闭草稿检查，两组各通过 1/2。[迁移对照结果](final-gate-comparison-20261124.md)

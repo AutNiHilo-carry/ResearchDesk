@@ -17,6 +17,23 @@ def fingerprint(value):
     return digest(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
 
+def review_run(evaluation, task_id, record, result):
+    name = Path(record["run_directory"]).name
+    if not re.fullmatch("[0-9a-f]{32}", name):
+        raise VerificationError("Invalid research run identity.")
+    root = evaluation / "tasks" / task_id / "research"
+    subdirectory = record.get("review_run_subdirectory")
+    if subdirectory is not None:
+        if subdirectory != "reviewed" or result.get("generation_contracts", {}).get(
+                task_id, {}).get("version") != "standard-v1":
+            raise VerificationError("Invalid review run subdirectory.")
+        root /= subdirectory
+    run = (root / name).resolve()
+    if not run.is_relative_to(evaluation):
+        raise VerificationError("Research run escapes evaluation directory.")
+    return run
+
+
 def build_packet(evaluation, dataset):
     """Bind review to frozen task/corpus/report/evidence inputs, excluding model labels."""
     evaluation = evaluation.resolve()
@@ -52,19 +69,7 @@ def build_packet(evaluation, dataset):
         entry = dict(task_id=task_id, question=task["question"], criteria=task["criteria"],
                      generation_status=record["generation_status"])
         if record["generation_status"] == "completed":
-            name = Path(record["run_directory"]).name
-            if not re.fullmatch("[0-9a-f]{32}", name):
-                raise VerificationError("Invalid research run identity.")
-            root = evaluation / "tasks" / task_id / "research"
-            subdirectory = record.get("review_run_subdirectory")
-            if subdirectory is not None:
-                if subdirectory != "reviewed" or result.get("generation_contracts", {}).get(
-                        task_id, {}).get("version") != "standard-v1":
-                    raise VerificationError("Invalid review run subdirectory.")
-                root /= subdirectory
-            run = (root / name).resolve()
-            if not run.is_relative_to(evaluation):
-                raise VerificationError("Research run escapes evaluation directory.")
+            run = review_run(evaluation, task_id, record, result)
             report, found_evidence, found_sources, manifest = load_run(run)
             verify_publication_path(run, record, manifest)
             if "```" in report or "~~~" in report:

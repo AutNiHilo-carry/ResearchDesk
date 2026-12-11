@@ -63,6 +63,8 @@ python -m venv .venv
 
 命令行可用 `--report-policy split-v1` 试用事实与建议分行的写作策略，默认策略仍为 `v1`。小样本中观察到了版式改善，修订稿仍需通过原有的事实保留门槛。 [修订规则与离线诊断](docs/report-repair.md)
 
+[最终升级报告与源码学习路线](docs/upgrade-final-20261211.md)
+
 ## 验证与边界
 
 - **工程验证。** Windows / Python 3.11 上，提交 `1b3acf6` 的全量离线回归、故障证据归档和 wheel 安装检查已通过。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/47327531070) · [wheel 验收](docs/wheel-installation.md)
