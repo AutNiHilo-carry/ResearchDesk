@@ -3,11 +3,13 @@ import json
 import threading
 import time
 from collections import Counter
+from contextvars import ContextVar
 from langchain_core.callbacks import BaseCallbackHandler
 from .ledger import now
 from .storage import RecoveryError
 
 VERSION = "model-call-budget-v1"
+subagent_task = ContextVar("research_subagent_task", default=None)
 
 
 class ModelBudgetExceeded(RecoveryError):
@@ -90,7 +92,8 @@ class ModelCallBudget:
                 holds = list(connection.execute("SELECT id FROM model_verification_holds WHERE state='active'"))
                 if used >= self.maximum:
                     raise ModelBudgetExceeded("Model call budget exhausted; recovery does not reset or increase the saved limit.")
-                if role != 'repair_verification' and used+len(holds) >= self.maximum:
+                reserved_tail = max(2 if subagent_task.get() else 0, len(holds))
+                if role != 'repair_verification' and used+reserved_tail >= self.maximum:
                     raise VerificationTailProtected('Generation stopped to preserve the final candidate-verification slot.')
                 connection.execute("INSERT INTO model_call_reservations VALUES (?,?,'reserved',NULL)", (call_id, role))
                 if role == 'repair_verification' and holds:
@@ -143,6 +146,8 @@ class BudgetCallbacks(BaseCallbackHandler):
 
     def event(self, name, call_id, role, **fields):
         counts = self.ledger.store.counters()
+        if subagent_task.get():
+            fields["delegation_task_id"] = subagent_task.get()
         self.ledger.store.add_event(dict(timestamp=now(), event=name, model_call_id=call_id, model_role=role,
             calls_used=counts["calls"], provider_requests_used=counts["requests"], **fields))
 

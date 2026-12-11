@@ -1,13 +1,17 @@
 """Use LangGraph's SQLite checkpointer; own only application recovery decisions."""
 from langgraph.checkpoint.sqlite import SqliteSaver
+import json
 
 
 def run_graph(ledger, initial_input, limits, model_name, *, builder=None, allowed_tools=None, thread_id=None):
     if builder is None:
         from .agent import build_agent
         builder = build_agent
+    manifest = ledger.directory / "run.json"
+    metadata = json.loads(manifest.read_bytes()) if manifest.is_file() else {}
+    delegation = metadata.get("delegation_policy") or {}
     config = {"configurable": {"thread_id": thread_id or ledger.directory.name},
-              "recursion_limit": 60, "max_concurrency": 1}
+              "recursion_limit": 60, "max_concurrency": 2 if delegation.get("mode") == "parallel" else 1}
     with SqliteSaver.from_conn_string(str(ledger.directory / "checkpoints.sqlite3")) as saver:
         saver.conn.execute("PRAGMA synchronous=FULL")
         options = {} if allowed_tools is None else {"allowed_tools": allowed_tools}

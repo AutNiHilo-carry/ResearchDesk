@@ -159,6 +159,10 @@ def run_task(task, paths, directory, timeout):
     command = [sys.executable, "-m", "researchdesk.cli", question, "--local-only",
                "--output", str(research), "--max-tool-calls", "10", "--max-provider-requests", "0",
                "--tool-retries", "0"]
+    if task.get("skills") is not None:
+        command.extend(["--skills", task["skills"]])
+    if task.get("delegation") is not None:
+        command.extend(["--delegation", task["delegation"]])
     if task.get("disable_generation_thinking"):
         command.append("--disable-generation-thinking")
     if task.get("context_strategy") is not None:
@@ -178,6 +182,10 @@ def run_task(task, paths, directory, timeout):
     for path in paths:
         command.extend(["--document", str(path)])
     environment = os.environ.copy()
+    if "skill_registry" in task:
+        environment.pop("RESEARCHDESK_SKILL_REGISTRY", None)
+        if task["skill_registry"] is not None:
+            environment["RESEARCHDESK_SKILL_REGISTRY"] = task["skill_registry"]
     environment["DEEPSEEK_MODEL"] = task.get("runtime_model", os.getenv("DEEPSEEK_MODEL", "deepseek-flash"))
     outcome = run_command(command, Path.cwd(), directory / "generation.log", timeout, environment)
     runs = list(research.glob("[0-9a-f]" * 32))

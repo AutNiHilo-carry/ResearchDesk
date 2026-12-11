@@ -14,6 +14,8 @@ from .storage import RecoveryError, RunLock, atomic_text
 from .context_policy import (STRATEGIES, prepare_input, verify_completed_context, verify_durable_context, verify_saved_input)
 from .model_budget import ModelBudgetExceeded, VERSION as MODEL_POLICY_VERSION
 from .report_policy import POLICY_VERSIONS, policy_spec
+from .delegation import MODES as DELEGATION_MODES, policy_spec as delegation_spec
+from .skills_policy import MODES as SKILL_MODES, freeze as freeze_skills
 from .search_context import policy_spec as search_context_spec,verify_completed_policy
 from .draft_inspection import policy_spec as draft_inspection_spec, verify_completed_policy as verify_completed_inspection
 from .final_body_gate import (FinalBodyRejected, policy_spec as final_body_spec,
@@ -42,6 +44,9 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--doctor", action="store_true")
     parser.add_argument("--document", action="append", default=[], type=Path)
+    parser.add_argument("--delegation", choices=DELEGATION_MODES)
+    parser.add_argument("--skills", choices=SKILL_MODES)
+    parser.add_argument("--learn-mcp", action="store_true")
     parser.add_argument("--local-only", action="store_true", help="allow only imported documents and evidence tools")
     parser.add_argument("--context-mode", choices=STRATEGIES, help="imported source presentation (default: full)")
     parser.add_argument("--disable-generation-thinking", action="store_true",
@@ -64,6 +69,12 @@ def main(argv=None, *, model_name=None, run_id=None):
     parser.add_argument("--tool-retries", type=int)
     parser.add_argument("--tool-deadline", type=float)
     args = parser.parse_args(argv)
+    if args.learn_mcp and (args.resume or args.demo or args.local_only or args.delegation):
+        parser.error("--learn-mcp requires a new web-enabled Lead run")
+    if args.skills is not None and (args.resume or args.demo):
+        parser.error("--skills only applies to new live runs")
+    if args.delegation and (args.resume or args.demo or not args.local_only or (args.max_model_calls or 0) < 4):
+        parser.error("--delegation requires a new local-only run with at least four model requests")
     if args.disable_generation_thinking and (args.demo or args.resume):
         parser.error("--disable-generation-thinking only applies to new live runs")
     if args.max_model_calls is not None and not 0 <= args.max_model_calls <= 1000:
@@ -144,7 +155,7 @@ def main(argv=None, *, model_name=None, run_id=None):
                                    else defaults[key] for key, option in POLICY_OPTIONS.items()})
         if not args.demo:
             required = ["DEEPSEEK_API_KEY"]
-            if (metadata["requires_search"] if args.resume else not args.document):
+            if (metadata["requires_search"] if args.resume else not args.document and not args.learn_mcp):
                 required.append("TAVILY_API_KEY")
             missing = [key for key in required if not os.getenv(key, "").strip()]
             if missing:
@@ -158,12 +169,20 @@ def main(argv=None, *, model_name=None, run_id=None):
             metadata = dict(format_version=2, question=args.question,
                             mode="offline_fixture" if args.demo else "live",
                             started_at=now(), status="preparing", prepared=False,
-                            requires_search=not args.document,
+                            requires_search=not args.document and not args.learn_mcp,
                             model=model_name or os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
                             allowed_tools=["read_source", "record_evidence"] if args.local_only else None,
                             tool_scope="local_documents_only" if args.local_only else "default",
                             model_settings=dict(temperature=0, timeout=60, max_retries=0, max_tokens=4096),
                             tool_policy=asdict(limits), resume_count=0)
+            if args.learn_mcp:
+                metadata["mcp_policy"] = {"version": "learn-search-v1"}
+                metadata["allowed_tools"] = ["search_learn_mcp", "record_evidence"]
+                metadata["tool_scope"] = "public_microsoft_learn"
+            if args.skills is not None:
+                metadata["skills_policy"] = freeze_skills(directory, args.skills, args.question)
+            if args.delegation:
+                metadata["delegation_policy"] = delegation_spec(args.delegation)
             if args.disable_generation_thinking:
                 metadata["model_settings"]["thinking"] = "disabled"
             metadata["model_policy"] = (dict(version=MODEL_POLICY_VERSION, max_calls=args.max_model_calls)
@@ -189,6 +208,12 @@ def main(argv=None, *, model_name=None, run_id=None):
                 documents.append(ledger.add_source(resolved.name, str(resolved),
                                                   resolved.read_text(encoding="utf-8"), "local"))
             initial, metadata["context_policy"] = prepare_input(args.question, documents, args.context_mode or "full")
+            selected_skills = metadata.get("skills_policy", {}).get("selected")
+            if selected_skills:
+                initial["pinned_skills"] = selected_skills
+                from .verification import digest
+                metadata["context_policy"]["input_sha256"] = digest(json.dumps(initial, ensure_ascii=False))
+                metadata["context_policy"]["initial_chars"] = len(json.dumps(initial, ensure_ascii=False))
             atomic_text(directory / "input.json", json.dumps(initial, ensure_ascii=False))
             metadata["prepared"] = True
         else:

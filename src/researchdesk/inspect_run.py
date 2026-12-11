@@ -12,9 +12,10 @@ from .model_budget import budget_snapshot
 from .storage import atomic_text
 from .verification import CITATION, VerificationError, digest, evidence_context
 
-TOOLS = {"search_sources", "read_source", "record_evidence", "write_todos"}
+TOOLS = {"search_sources", "read_source", "record_evidence", "write_todos", "search_learn_mcp"}
 EVENTS = {"model_started", "model_completed", "model_failed", "started", "completed", "failed",
-          "rejected", "attempt_failed", "cache_hit", "replayed", "model_budget_denied"}
+          "rejected", "attempt_failed", "cache_hit", "replayed", "model_budget_denied",
+          "delegation_started", "delegation_finished", "mcp_discovered"}
 ERRORS = {"invalid_arguments", "permission_denied", "call_budget_exceeded", "operation_id_conflict",
           "ambiguous_operation", "deadline_exceeded", "retry_budget_exceeded", "request_budget_exceeded",
           "execution_failed", "invalid_result", "timeout", "provider_timeout", "provider_http_error",
@@ -34,7 +35,7 @@ def safe_code(value):
 def safe_event(row, event_id):
     result = dict(event_id=event_id, event=row.get("event") if row.get("event") in EVENTS else "other_event")
     # No argument dictionaries, adapter result bodies, report text or free-form errors.
-    for key in ("timestamp", "model_call_id", "call_id"):
+    for key in ("timestamp", "model_call_id", "call_id", "delegation_task_id"):
         if isinstance(row.get(key), str):
             result[key] = row[key]
     if "tool" in row:
@@ -49,6 +50,12 @@ def safe_event(row, event_id):
         result["error_code"] = safe_code(row["error_code"])
     if isinstance(row.get("error_type"), str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", row["error_type"]):
         result["error_type"] = row["error_type"]
+    if row.get("subagent_type") == "researcher":
+        result["subagent_type"] = "researcher"
+    if row.get("delegation_status") in {"completed", "failed"}:
+        result["delegation_status"] = row["delegation_status"]
+    if row.get("protocol") in {"2025-03-26", "2025-06-18", "2025-11-25"}:
+        result["mcp_protocol"] = row["protocol"]
     if row.get("model_role") in {"repair_verification", "context_summarization"}:
         result["model_role"] = row["model_role"]
     return result
@@ -211,8 +218,17 @@ def inspect_run(directory):
                     if key in context and (key == "strategy" and context[key] in ("full", "catalog", "enhanced")
                         or key == "policy_version" and context[key] in ("imported-sources-v1", "imported-source-pages-v1")
                         or key == "initial_chars" and type(context[key]) is int and context[key] >= 0)}
+    skills = manifest.get("skills_policy") or {}
+    from .skills_policy import NAMES, MODES
+    skills_view = dict(mode=skills.get("mode"), selected=[
+        dict(name=name, sha256=sha) for name, sha in (skills.get("hashes") or {}).items()
+        if name in NAMES and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)
+    ]) if skills.get("mode") in MODES else None
+    delegation = (manifest.get("delegation_policy") or {}).get("mode")
     return dict(schema_version=1, run_id=directory.name, manifest_sha256=digest(manifest_text),
-        context_policy=context_view,
+        context_policy=context_view, skills_policy=skills_view,
+        delegation_mode=delegation if delegation in ("serial", "parallel") else None,
+        learn_mcp=manifest.get("mcp_policy") == {"version": "learn-search-v1"},
         manifest_stable_during_read=same_manifest, database_snapshot="single_read_transaction",
         cross_file_snapshot="manifest/report are outside the database transaction; active runs may change",
         run=dict(status=manifest.get("status"), model=manifest.get("model"), mode=manifest.get("mode"),

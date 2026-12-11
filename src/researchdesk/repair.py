@@ -3,6 +3,7 @@ from .citations import CitationSyntaxError, archive_and_normalize
 import argparse
 import difflib
 import json
+import shutil
 import os
 import re
 import sqlite3
@@ -267,6 +268,8 @@ def fork_run(source, destination, *, budget_context=None, body_limit=None):
         finally:
             src.close()
             dst.close()
+    if metadata.get("skills_policy", {}).get("selected"):
+        shutil.copytree(source / "skills", destination / "skills")
     revisions = destination / "revisions"
     revisions.mkdir()
     atomic_text(revisions / "original.md", report)

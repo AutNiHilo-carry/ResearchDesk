@@ -87,11 +87,12 @@ def metrics(record, result, path, criteria):
                               elapsed_seconds=result.get('grading_elapsed_seconds')))
 
 
-def run_arm(plan, dataset, task, data, documents, directory, arm, *, context_strategy="full"):
+def run_arm(plan, dataset, task, data, documents, directory, arm, *, context_strategy="full", delegation=None, skills=None, skill_registry=None):
     timing = {}
     def runner(config, paths, task_dir, timeout):
         record = run_task(dict(config, max_model_calls=plan['max_calls'],
-                              disable_generation_thinking=True, context_strategy=context_strategy,
+                              disable_generation_thinking=True, context_strategy=context_strategy, delegation=delegation,
+                              skills=skills, skill_registry=skill_registry,
                               report_policy='split-v1' if arm == 'split' else 'v1'), paths, task_dir, timeout)
         timing['generation'] = record.get('elapsed_seconds')
         if arm == 'baseline' or record['generation_status'] != 'completed':
@@ -128,6 +129,8 @@ def run_arm(plan, dataset, task, data, documents, directory, arm, *, context_str
     if len(research_runs) == 1 and (research_runs[0] / 'run.json').is_file():
         manifest = load(research_runs[0] / 'run.json')
         numbers['context_policy'] = manifest.get('context_policy')
+        numbers['skills_policy'] = manifest.get('skills_policy')
+        numbers['delegation_policy'] = manifest.get('delegation_policy')
         _, events = run_metrics_snapshot(research_runs[0])
         numbers['model_rounds'] = [dict(role=row.get('model_role'),
             message_content_chars=row.get('message_content_chars'))

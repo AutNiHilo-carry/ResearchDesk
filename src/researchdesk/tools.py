@@ -87,8 +87,20 @@ class ResearchTools:
         self.inspection_policy = bind_inspection(ledger)
         manifest_path = ledger.directory / "run.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-        with ledger.store.lock:
-            self.enhanced_context = verify_durable_context(ledger.store.conn, manifest.get("context_policy"))
+        self.learn_mcp = manifest.get("mcp_policy") == {"version": "learn-search-v1"}
+        with ledger.store.transaction() as connection:
+            setting = connection.execute("SELECT payload FROM records WHERE kind='mcp_policy' AND id='singleton'").fetchone()
+            if (setting is not None and (not self.learn_mcp or json.loads(setting[0]) != manifest["mcp_policy"])
+                    or setting is None and "mcp_policy" in manifest and not self.learn_mcp):
+                raise ToolFailure("invalid_result", "MCP policy differs from its saved version.")
+            if self.learn_mcp and setting is None:
+                from .storage import RecoveryError
+                if any(json.loads(row[0]).get("event") == "model_started"
+                       for row in connection.execute("SELECT payload FROM events")):
+                    raise RecoveryError("Cannot enable MCP after model execution.")
+                connection.execute("INSERT INTO records VALUES ('mcp_policy','singleton',?)",
+                                   (json.dumps(manifest["mcp_policy"]),))
+            self.enhanced_context = verify_durable_context(connection, manifest.get("context_policy"))
         specs = {
             "search_sources": ToolSpec(SearchArgs, self.search, read_only=True, cacheable=True),
             "read_source": ToolSpec(PageArgs if self.enhanced_context else ReadArgs,
@@ -98,6 +110,8 @@ class ResearchTools:
         }
         if self.inspection_policy is not None:
             specs['inspect_report']=ToolSpec(DraftArgs,self.inspect_report,read_only=True,cacheable=False)
+        if self.learn_mcp:
+            specs["search_learn_mcp"] = ToolSpec(SearchArgs, self.search_learn, read_only=True, cacheable=True)
         self.executor = ToolExecutor(ledger.directory,specs, limits, allowed_tools, store=ledger.store, **executor_options)
 
     def inspect_report(self,report):
@@ -151,6 +165,8 @@ class ResearchTools:
             raise ToolFailure("unknown_source", "Unknown source ID; search first.")
         if source["kind"] == "local":
             return source
+        if source["kind"] == "learn_mcp":
+            raise ToolFailure("permission_denied", "Use the Learn search preview as the saved MCP excerpt.")
         data = self.request("extract", {"urls": [source["location"]]})
         try:
             row = ExtractResponse.model_validate(data).results[0]
@@ -159,6 +175,13 @@ class ResearchTools:
         if row.url != source["location"] or not row.raw_content.strip():
             raise ToolFailure("invalid_result", "Extract URL or content does not match the requested source.")
         return self.ledger.add_source(source["title"], source["location"], row.raw_content[:24000])
+
+    def search_learn(self, query):
+        from .learn_mcp import search
+        sources = [self.ledger.add_source(title, url, body, kind="learn_mcp")
+                   for title, url, body in search(query, self.executor)]
+        from .search_context import policy_spec
+        return render_search_sources(sources, policy_spec("preview"))
 
     def read_page(self, source_id, start=0):
         source = self.ledger.sources.get(source_id)
@@ -213,6 +236,12 @@ def build_tools(ledger, api_key, *, runtime=None):
         """Read a bounded fragment by source ID and zero-based character offset."""
         return runtime.executor.execute("read_source", {"source_id": source_id, "start": start})
 
+    @tool
+    def search_learn_mcp(query: str) -> dict:
+        """Search public Microsoft Learn docs. The result gives previews and source IDs."""
+        return runtime.executor.execute("search_learn_mcp", {"query": query})
+
     reader = read_source_page if runtime.enhanced_context else read_source
-    return [search_sources, reader, record_evidence]+([inspect_report] if runtime.inspection_policy is not None else [])
+    mcp_tools = [search_learn_mcp] if runtime.learn_mcp else []
+    return [search_sources, reader, record_evidence]+mcp_tools+([inspect_report] if runtime.inspection_policy is not None else [])
 
