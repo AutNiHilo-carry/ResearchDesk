@@ -21,7 +21,9 @@ ARM_SETS = {
     'comparison': ('baseline', 'researchdesk'),
     'candidate': ('split',),
     'transfer': ('researchdesk', 'split'),
+    'directness': ('split', 'direct'),
 }
+ARM_REPORT_POLICIES = {'baseline': 'v1', 'researchdesk': 'v1', 'split': 'split-v1', 'direct': 'direct-v1'}
 
 
 def save(path, data):
@@ -38,7 +40,7 @@ def freeze(dataset, model, maximum, timeout, arm_set='comparison'):
     return dict(version=1, model=model, max_calls=maximum, timeout=timeout, arm_set=arm_set,
         max_sdk_requests=len(tasks) * len(arms) * (maximum + 2), external_provider_requests=0,
         controls=dict(temperature=0, sdk_retries=0, tools=['read_source', 'record_evidence'],
-            context='full', tool_calls=10, report_policies={arm: policy_spec('split-v1' if arm == 'split' else 'v1') for arm in arms},
+            context='full', tool_calls=10, report_policies={arm: policy_spec(ARM_REPORT_POLICIES[arm]) for arm in arms},
             report_prompt=digest(PROMPT), repair_prompt=digest(REPAIR_PROMPT),
             graders={'task': digest(TASK_PROMPT), 'citation': digest(SYSTEM_PROMPT_V2)},
             generation_contract=generation_contract_spec({'generation_contract': 'standard-v1'}),
@@ -93,7 +95,7 @@ def run_arm(plan, dataset, task, data, documents, directory, arm, *, context_str
         record = run_task(dict(config, max_model_calls=plan['max_calls'],
                               disable_generation_thinking=True, context_strategy=context_strategy, delegation=delegation,
                               skills=skills, skill_registry=skill_registry,
-                              report_policy='split-v1' if arm == 'split' else 'v1'), paths, task_dir, timeout)
+                              report_policy=plan['controls']['report_policies'][arm]['version']), paths, task_dir, timeout)
         timing['generation'] = record.get('elapsed_seconds')
         if arm == 'baseline' or record['generation_status'] != 'completed':
             return record

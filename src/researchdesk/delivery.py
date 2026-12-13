@@ -12,7 +12,7 @@ from .review import blank_review, build_packet, export_review, fingerprint, read
 from .storage import atomic_text
 from .task_eval import check_saved_result, quality_metrics, result_gate
 from .task_grading import grade_tasks
-from .verification import VerificationError, prepare, replay_assessment, split_units
+from .verification import VerificationError, digest, prepare, replay_assessment, split_units
 
 VERSION = 'research-delivery-v1'
 MAX_FILES = 256
@@ -136,6 +136,8 @@ def validate_content(root):
             continue
         name=f'reports/{number:03d}.md'
         require((root/name).read_text(encoding='utf-8')==task['report'], 'Exported report differs from its context.')
+        if 'evaluation_report_sha256' in record:
+            require(record['evaluation_report_sha256']==digest(task['report']), 'Report body differs from evaluation.')
         reports.append(name)
         found=split_units(task['report'])
         for unit in found:

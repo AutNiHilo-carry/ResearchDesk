@@ -72,8 +72,9 @@ def build_packet(evaluation, dataset):
             run = review_run(evaluation, task_id, record, result)
             report, found_evidence, found_sources, manifest = load_run(run)
             verify_publication_path(run, record, manifest)
-            if "```" in report or "~~~" in report:
-                raise VerificationError("Fenced text needs a different review granularity; refusing omissions.")
+            if ("evaluation_report_sha256" in record
+                    and record["evaluation_report_sha256"] != digest(report)):
+                raise VerificationError("Report body changed after evaluation.")
             rows = split_units(report)
             for row in rows:
                 row.update(unit_id=task_id + ":" + row["unit_id"], task_id=task_id)
@@ -82,6 +83,8 @@ def build_packet(evaluation, dataset):
             sources.update(found_sources)
             entry.update(report=report, units=rows, evidence=found_evidence, sources=found_sources,
                          provider_requests=record.get("generation_metrics", {}).get("provider_requests"))
+            if any(line.strip().startswith(("```", "~~~")) for line in report.splitlines()):
+                entry["citation_review_scope"] = "prose_only_fenced_text_excluded"
         packet_tasks.append(entry)
     if units:
         _, found_hash = prepare(units, evidence, sources)
@@ -147,6 +150,9 @@ def reading_guide(packet):
             lines += ['未获得完成的报告；不预填人工通过。', '']
             continue
         lines += ['报告正文（保留原文）：', ''] + literal(task['report'])
+        if task.get('citation_review_scope') == 'prose_only_fenced_text_excluded':
+            lines += ['逐行引用复核沿用原评分的正文单元。围栏内容在上方完整展示，不计入逐行引用指标。'
+                      '核对任务要求时请阅读完整报告。', '']
         lines += ['逐行复核编号：', '']
         for unit in task['units']:
             lines += literal(unit['unit_id'] + ': ' + unit['text'])

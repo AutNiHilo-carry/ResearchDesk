@@ -34,7 +34,14 @@ SPLIT_GUIDANCE = """
 建议先用小批量试跑。
 现有资料无法确认试跑能消除所有失败。
 """
-POLICY_VERSIONS = ("v1", "v2", "split-v1")
+DIRECT_GUIDANCE = """
+直接作答合同（覆盖通用章节模板）：
+按原问题的顺序直接给出每个判断及其必要条件。判断题在对应段开头给出明确答案；资料不足时指出具体哪一项无法确认。
+每个事实只陈述一次，紧跟能支撑整句的引用。把直接有证据的事实和由它们推出的判断分开，保留推论所依赖的条件。
+只在原问题需要时加入比较、建议或限制；避免在总结和建议中重复已经回答的事实。
+保留用户要求及有证据支持的关键事实。本合同不设字数上限，也不要求固定段数。
+"""
+POLICY_VERSIONS = ("v1", "v2", "split-v1", "direct-v1")
 
 
 def policy_spec(version="v1"):
@@ -49,6 +56,8 @@ def _instructions(stage, version):
         return ""
     if version == "split-v1":
         return EXTRA[stage] + SPLIT_GUIDANCE
+    if version == "direct-v1":
+        return EXTRA[stage] + DIRECT_GUIDANCE
     return EXTRA[stage]
 
 

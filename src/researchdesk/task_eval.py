@@ -391,6 +391,7 @@ def evaluate_batch(data, tasks, documents, artifact, *, runner=run_task, model_n
             if contracts[task['id']]['version'] != 'standard-v1':
                 record['constraints'] = check_body(report)
             units = split_units(report)
+            record["evaluation_report_sha256"] = digest(report)
         except Exception as error:
             record.update(generation_status="invalid_artifacts", error_type=type(error).__name__)
             continue

@@ -1,0 +1,63 @@
+{
+  "version": "research-tasks-v1",
+  "dataset_id": "directness-holdout-v1",
+  "scope": "Three new tasks frozen after direct-v1 design, using project-authored official documentation summaries.",
+  "label_status": "project-authored; independent human review pending",
+  "thresholds": {
+    "citation_precision": 0.9,
+    "evidence_coverage": 0.6
+  },
+  "tasks": [
+    {
+      "id": "subprocess_capture_timeout",
+      "question": "Python 3.11 用 Popen.communicate(timeout=...) 同时采集标准输出和错误输出。超时后子进程会自动终止吗？若要终止它并收集输出，该怎么做？",
+      "documents": [
+        "fixtures/directness-holdout-subprocess_capture_timeout.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "指出 communicate 超时抛出 TimeoutExpired，子进程不会自动终止。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明先 kill，再 communicate 读完输出并等待。"
+        }
+      ]
+    },
+    {
+      "id": "git_merge_ff_only",
+      "question": "本地脚本执行 git merge --ff-only。如果目标提交是当前分支的后继，Git 怎么更新？分支已经分叉且无法快进时，是否会创建合并提交，脚本该怎么识别失败？",
+      "documents": [
+        "fixtures/directness-holdout-git_merge_ff_only.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "说明可快进时移动当前分支指针，无需创建合并提交。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明分叉且无法快进时拒绝合并，以非零退出状态表示失败。"
+        }
+      ]
+    },
+    {
+      "id": "sqlite_integrity_foreign_key",
+      "question": "SQLite 迁移后，PRAGMA integrity_check 返回 ok。能否据此确认没有外键违规？用哪个命令检查，并如何定位违规所属的子表和外键？",
+      "documents": [
+        "fixtures/directness-holdout-sqlite_integrity_foreign_key.md"
+      ],
+      "criteria": [
+        {
+          "id": "fact_1",
+          "description": "明确 integrity_check 返回 ok 不能排除外键违规，应运行 foreign_key_check。"
+        },
+        {
+          "id": "fact_2",
+          "description": "说明 foreign_key_check 首列是子表，第四列可通过 foreign_key_list 的首列对应到具体外键。"
+        }
+      ]
+    }
+  ]
+}

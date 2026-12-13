@@ -6,12 +6,12 @@ from pydantic import ValidationError
 from researchdesk.ledger import Ledger
 from researchdesk.review import (build_packet, export_candidate_review, export_review, fingerprint,
                                  import_candidate_review, import_review)
-from researchdesk.task_eval import evaluate_batch, load_taskset
+from researchdesk.task_eval import check_saved_result, evaluate_batch, load_taskset
 from researchdesk.verification import VerificationError
 
 
 @pytest.fixture
-def review_case(tmp_path):
+def review_case(tmp_path, request):
     dataset = tmp_path / "dataset.json"
     (tmp_path / "source.md").write_text("Document fact.", encoding="utf-8")
     dataset.write_text(json.dumps(dict(version="research-tasks-v1", thresholds=dict(
@@ -22,7 +22,10 @@ def review_case(tmp_path):
         ledger = Ledger(directory / "research" / ("a" * 32))
         source = ledger.add_source("Source", str(paths[0]), "Document fact.", "local")
         evidence = ledger.add_evidence("Document fact.", source["id"], "Document fact.")
-        ledger.save_report(f"Document fact.[{evidence['id']}]")
+        body = f"Document fact.[{evidence['id']}]"
+        if getattr(request, "param", None) == "fenced":
+            body += "\n\n```python\nprint('example')\n```"
+        ledger.save_report(body)
         (ledger.directory / "run.json").write_text(json.dumps(dict(status="completed")))
         ledger.store.close()
         return dict(task_id="case", generation_status="completed", run_directory=str(ledger.directory),
@@ -307,7 +310,7 @@ def gap_evaluation(review_case):
     # Explicit synthetic labels: two supported lines and one uncited inference.
     from researchdesk.task_eval import quality_metrics
     from researchdesk.report_constraints import check_body
-    from researchdesk.verification import load_run, split_units, prepare, assess
+    from researchdesk.verification import digest, load_run, split_units, prepare, assess
     evaluation, dataset, _ = review_case
     run = evaluation / 'tasks/case/research' / ('a' * 32)
     body, evidence, sources, _ = load_run(run)
@@ -330,7 +333,9 @@ def gap_evaluation(review_case):
     result['quality_input_sha256'] = fingerprint
     result['tasks'][0]['quality'] = quality_metrics(quality['units'])
     # This fixture intentionally creates a new frozen report and all its bindings.
-    result['tasks'][0]['constraints'] = check_body(load_run(run)[0])
+    frozen_report = load_run(run)[0]
+    result['tasks'][0]['constraints'] = check_body(frozen_report)
+    result['tasks'][0]['evaluation_report_sha256'] = digest(frozen_report)
     (evaluation / 'result.json').write_text(json.dumps(result), encoding='utf-8')
     return evaluation, dataset, run
 
@@ -497,3 +502,20 @@ def test_comparison_missing_labels_are_unavailable_not_agreement(review_case, tm
     assert audit['unchanged_report_citation_disagreements'] == []
     assert audit['unchanged_reports'] == 1
     assert 'unavailable' in audit_summary(audit)
+
+
+@pytest.mark.parametrize("review_case", ["fenced"], indirect=True)
+def test_fenced_report_replays_and_retains_full_body_binding(review_case, tmp_path):
+    evaluation, dataset, bundle = review_case
+    envelope = json.loads((bundle / "packet.json").read_text(encoding="utf-8"))
+    task, = envelope["content"]["tasks"]
+    assert "print('example')" in task["report"]
+    assert all("example" not in unit["text"] for unit in task["units"])
+    assert task["citation_review_scope"] == "prose_only_fenced_text_excluded"
+    assert check_saved_result(evaluation / "result.json", dataset, tmp_path / "replay")["status"] == "passed"
+    assert submit(review_case, filled_review(bundle), tmp_path / "reviewed")["human_task_success_rate"] == 1
+
+    draft = evaluation / "tasks" / "case" / "research" / ("a" * 32) / "draft.md"
+    draft.write_text(task["report"].replace("print('example')", "print('modified')"), encoding="utf-8")
+    with pytest.raises(VerificationError, match="Report body changed after evaluation"):
+        build_packet(evaluation, dataset)
