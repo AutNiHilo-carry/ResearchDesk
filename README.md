@@ -61,14 +61,14 @@ python -m venv .venv
 
 受检工作流完成后，打开 `summary.md`。若结果是 `needs_review`，从摘要进入 `repair-review.md`，对照原稿里被改写或删去的事实、候选位置和证据摘录。诊断使用已有评分，可离线生成。审阅时检查纠错是否得到原文支持，以及原来成立的限定条件是否保留。
 
-命令行可用 `--report-policy split-v1` 试用事实与建议分行的写作策略，默认策略仍为 `v1`。小样本中观察到了版式改善，修订稿仍需通过原有的事实保留门槛。 [修订规则与离线诊断](docs/report-repair.md)
+命令行可用 `--report-policy split-v1` 试用事实与建议分行的写作策略，默认策略仍为 `v1`。也可用 `--report-policy direct-v1` 试用直接作答策略。两种策略的候选修订均受事实保留门槛约束。 [修订规则与离线诊断](docs/report-repair.md)
 
 [最终升级报告与源码学习路线](docs/upgrade-final-20261211.md)
 
 ## 验证与边界
 
-- **工程验证。** Windows / Python 3.11 上，提交 `1b3acf6` 的全量离线回归、故障证据归档和 wheel 安装检查已通过。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/47327531070) · [wheel 验收](docs/wheel-installation.md)
-- **研究质量。** 现有真实案例能展示一份报告的证据、门槛和失败路径。独立人工验收仍待完成，现有样本还不足以判断策略是否普遍改善研究质量。 [评测集与阶段结果](docs/status-20261123-quality.md) · [评分与验收边界](docs/model-assessment-boundary.md)
+- **工程验证。** Windows / Python 3.11 上，提交 `a79979b` 的离线 CI 已通过。 [GitHub Actions](https://github.com/AutNiHilo-carry/ResearchDesk/actions/runs/49102932239) · [wheel 验收](docs/wheel-installation.md)
+- **研究质量。** `direct-v1` 在五题开发集过门槛 1/5，`split-v1` 为 0/5。在三道新题中分别为 2/3 和 1/3，但 `direct-v1` 的汇总证据覆盖较低。新题的六份报告均按保存评分完成离线复验，策略仍需更多样本和人工复核。 [两轮实际对照](docs/upgrade-quality-20261211.md#直接作答开发集对照结果) · [评分与验收边界](docs/model-assessment-boundary.md)
 - **恢复范围。** 已完成的回执可以复用。部分未提交检查点的模型步骤可能重执行。外部写操作的恰好一次语义需要业务工具提供独立保证。 [模型响应与检查点间隙](docs/model-response-gap.md) · [评分落盘间隙](docs/workflow-verification-gap.md)
 
 仓库公开源码、固定资料与案例文档，原始运行和审阅材料保存在本地 `runs/`。

@@ -5,10 +5,10 @@
 | 想看什么 | 入口 |
 | --- | --- |
 | 安装与运行 | [快速开始](quickstart.md) |
-| 真实研究案例 | [SQLite 在线备份报告与证据](portfolio-demo-v1.md#sqlite-在线备份工作台案例)  ? [HTTP 缓存的引用失败与复核](portfolio-http-cache-review.md) |
+| 真实研究案例 | [SQLite 在线备份报告与证据](portfolio-demo-v1.md#sqlite-在线备份工作台案例) · [HTTP 缓存的引用失败与复核](portfolio-http-cache-review.md) |
 | Web 工作台 | [25 秒离线演示](portfolio-demo-v1.md#25-秒工作台演示) · [本地启动与操作](quickstart.md#本地网页) |
 | 工程验收 | [离线 CI](offline-ci.md) · [故障恢复复验](recovery-ci.md) · [wheel 安装](wheel-installation.md) |
-| 研究质量 | [阶段结果](status-20261123-quality.md) · [评分与人工验收边界](model-assessment-boundary.md) |
+| 研究质量 | [直接作答对照与离线复验](upgrade-quality-20261211.md#直接作答开发集对照结果) · [早期阶段结果](status-20261123-quality.md) · [评分与人工验收边界](model-assessment-boundary.md) |
 | 项目方向 | [方向约束](direction.md) · [交付机制快照](status-20261123.md) |
 
 [最终升级报告与源码学习路线](upgrade-final-20261211.md)
