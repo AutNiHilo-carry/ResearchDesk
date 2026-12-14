@@ -228,7 +228,7 @@ def inspect_run(directory):
     return dict(schema_version=1, run_id=directory.name, manifest_sha256=digest(manifest_text),
         context_policy=context_view, skills_policy=skills_view,
         delegation_mode=delegation if delegation in ("serial", "parallel") else None,
-        learn_mcp=manifest.get("mcp_policy") == {"version": "learn-search-v1"},
+        learn_mcp=manifest.get("mcp_policy") in ({"version": "learn-search-v1"}, {"version": "learn-search-v2"}),
         manifest_stable_during_read=same_manifest, database_snapshot="single_read_transaction",
         cross_file_snapshot="manifest/report are outside the database transaction; active runs may change",
         run=dict(status=manifest.get("status"), model=manifest.get("model"), mode=manifest.get("mode"),

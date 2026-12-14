@@ -14,7 +14,7 @@ from .verification import VerificationError
 
 
 def plan_for(dataset, model, maximum, timeout):
-    plan = freeze(dataset, model, maximum, timeout, 'transfer')
+    plan = freeze(dataset, model, maximum, timeout, 'baseline')
     if len(plan['task_ids']) != 3:
         raise VerificationError("Delegation ablation requires three tasks.")
     plan['controls']['delegation'] = {mode: policy_spec(mode) for mode in MODES}

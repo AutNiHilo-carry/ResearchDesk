@@ -19,6 +19,7 @@ from .verification import ModelJudge, SYSTEM_PROMPT_V2, VerificationError, diges
 
 ARM_SETS = {
     'comparison': ('baseline', 'researchdesk'),
+    'baseline': ('baseline',),
     'candidate': ('split',),
     'transfer': ('researchdesk', 'split'),
     'directness': ('split', 'direct'),

@@ -87,7 +87,9 @@ class ResearchTools:
         self.inspection_policy = bind_inspection(ledger)
         manifest_path = ledger.directory / "run.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-        self.learn_mcp = manifest.get("mcp_policy") == {"version": "learn-search-v1"}
+        mcp_policy = manifest.get("mcp_policy")
+        self.learn_mcp_pages = mcp_policy == {"version": "learn-search-v2"}
+        self.learn_mcp = self.learn_mcp_pages or mcp_policy == {"version": "learn-search-v1"}
         with ledger.store.transaction() as connection:
             setting = connection.execute("SELECT payload FROM records WHERE kind='mcp_policy' AND id='singleton'").fetchone()
             if (setting is not None and (not self.learn_mcp or json.loads(setting[0]) != manifest["mcp_policy"])
@@ -101,10 +103,11 @@ class ResearchTools:
                 connection.execute("INSERT INTO records VALUES ('mcp_policy','singleton',?)",
                                    (json.dumps(manifest["mcp_policy"]),))
             self.enhanced_context = verify_durable_context(connection, manifest.get("context_policy"))
+        self.paged_read = self.enhanced_context or self.learn_mcp_pages
         specs = {
             "search_sources": ToolSpec(SearchArgs, self.search, read_only=True, cacheable=True),
-            "read_source": ToolSpec(PageArgs if self.enhanced_context else ReadArgs,
-                                    self.read_page if self.enhanced_context else self.read,
+            "read_source": ToolSpec(PageArgs if self.paged_read else ReadArgs,
+                                    self.read_page if self.paged_read else self.read,
                                     read_only=True, cacheable=True),
             "record_evidence": ToolSpec(EvidenceArgs, self.record, read_only=False),
         }
@@ -181,12 +184,17 @@ class ResearchTools:
         sources = [self.ledger.add_source(title, url, body, kind="learn_mcp")
                    for title, url, body in search(query, self.executor)]
         from .search_context import policy_spec
-        return render_search_sources(sources, policy_spec("preview"))
+        result = render_search_sources(sources, policy_spec("preview"))
+        if self.learn_mcp_pages:
+            result.update(source_text_kind="provider_search_excerpt_not_full_document",
+                          body_read_action="read_source_pages_saved_excerpt_without_provider_requests")
+        return result
 
     def read_page(self, source_id, start=0):
         source = self.ledger.sources.get(source_id)
-        if source is None or source["kind"] != "local":
-            raise ToolFailure("unknown_source", "Use an imported source ID from the catalog.")
+        if source is None or (source["kind"] != "local" and
+                              not (self.learn_mcp_pages and source["kind"] == "learn_mcp")):
+            raise ToolFailure("unknown_source", "Use a source ID with a saved excerpt or imported document.")
         body = source["content"]
         if start >= len(body):
             raise ToolFailure("invalid_offset", "Start must be within the saved source.")
@@ -196,9 +204,12 @@ class ResearchTools:
             boundary = body.rfind("\n", start + PAGE_CHARS // 2, end)
             if boundary != -1:
                 end = boundary + 1
-        return dict(id=source_id, sha256=source["sha256"], title=source["title"], start=start,
-                    end=end, total_chars=len(body), next_start=end if end < len(body) else None,
-                    content=body[start:end])
+        result = dict(id=source_id, sha256=source["sha256"], title=source["title"], start=start,
+                      end=end, total_chars=len(body), next_start=end if end < len(body) else None,
+                      content=body[start:end])
+        if source["kind"] == "learn_mcp":
+            result["source_text_kind"] = "provider_search_excerpt_not_full_document"
+        return result
 
     def record(self, claim, source_id, snippet):
         try:
@@ -241,7 +252,7 @@ def build_tools(ledger, api_key, *, runtime=None):
         """Search public Microsoft Learn docs. The result gives previews and source IDs."""
         return runtime.executor.execute("search_learn_mcp", {"query": query})
 
-    reader = read_source_page if runtime.enhanced_context else read_source
+    reader = read_source_page if runtime.paged_read else read_source
     mcp_tools = [search_learn_mcp] if runtime.learn_mcp else []
     return [search_sources, reader, record_evidence]+mcp_tools+([inspect_report] if runtime.inspection_policy is not None else [])
 

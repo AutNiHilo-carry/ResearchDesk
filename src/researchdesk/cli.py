@@ -176,8 +176,8 @@ def main(argv=None, *, model_name=None, run_id=None):
                             model_settings=dict(temperature=0, timeout=60, max_retries=0, max_tokens=4096),
                             tool_policy=asdict(limits), resume_count=0)
             if args.learn_mcp:
-                metadata["mcp_policy"] = {"version": "learn-search-v1"}
-                metadata["allowed_tools"] = ["search_learn_mcp", "record_evidence"]
+                metadata["mcp_policy"] = {"version": "learn-search-v2"}
+                metadata["allowed_tools"] = ["search_learn_mcp", "read_source", "record_evidence"]
                 metadata["tool_scope"] = "public_microsoft_learn"
             if args.skills is not None:
                 metadata["skills_policy"] = freeze_skills(directory, args.skills, args.question)

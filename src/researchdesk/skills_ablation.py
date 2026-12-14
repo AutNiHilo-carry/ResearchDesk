@@ -13,7 +13,7 @@ from .verification import VerificationError
 
 
 def plan_for(dataset, model, maximum, timeout):
-    plan = freeze(dataset, model, maximum, timeout, 'transfer')
+    plan = freeze(dataset, model, maximum, timeout, 'baseline')
     if len(plan['task_ids']) != 3:
         raise VerificationError("Skill ablation requires three tasks.")
     plan['controls']['skills'] = {str(p.relative_to(ROOT)): digest(p.read_text(encoding='utf-8'))

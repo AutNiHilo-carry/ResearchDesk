@@ -46,3 +46,46 @@ def test_invalid_mcp_source_is_rejected_before_ledger_write(tmp_path, monkeypatc
     with pytest.raises(ToolFailure, match='validated Microsoft Learn'):
         search('Azure Storage', None)
 
+
+
+def test_mcp_v2_pages_saved_excerpt_after_provider_budget_is_spent(tmp_path, monkeypatch):
+    from researchdesk.context_policy import PAGE_CHARS
+
+    quote = 'The decisive condition appears after the first page.'
+    body = 'A' * PAGE_CHARS + quote
+    def upstream(query, executor):
+        for _ in range(4):
+            executor.provider_timeout()
+        return [('Microsoft', 'https://learn.microsoft.com/example', body)]
+
+    monkeypatch.setattr('researchdesk.learn_mcp.search', upstream)
+    directory = tmp_path / 'run'
+    limits = ToolLimits(max_provider_requests=4, max_retries=0)
+    allowed = ['search_learn_mcp', 'read_source', 'record_evidence']
+    ledger = Ledger(directory)
+    try:
+        (directory / 'run.json').write_text(json.dumps(dict(mcp_policy=dict(version='learn-search-v2'))))
+        executor = ResearchTools(ledger, '', limits, allowed_tools=allowed).executor
+        result = executor.execute('search_learn_mcp', {'query': 'Azure Storage'}, operation_id='search')
+        source, = result['sources']
+        assert source['preview_truncated'] and quote not in source['preview']
+        assert result['source_text_kind'] == 'provider_search_excerpt_not_full_document'
+        source_id = source['id']
+        first = executor.execute('read_source', dict(source_id=source_id, start=0))
+        assert quote not in first['content'] and first['next_start'] == PAGE_CHARS
+    finally:
+        ledger.store.close()
+
+    ledger = Ledger(directory, resume=True)
+    try:
+        executor = ResearchTools(ledger, '', limits, allowed_tools=allowed).executor
+        assert executor.execute('search_learn_mcp', {'query': 'Azure Storage'}, operation_id='search') == result
+        page = executor.execute('read_source', dict(source_id=source_id, start=first['next_start']))
+        assert page['content'] == quote and page['next_start'] is None
+        assert page['sha256'] == first['sha256']
+        assert page['source_text_kind'] == result['source_text_kind']
+        saved = executor.execute('record_evidence', dict(claim='Condition', source_id=source_id, snippet=quote))
+        assert saved['snippet'] == quote
+        assert executor.provider_requests == 4
+    finally:
+        ledger.store.close()
