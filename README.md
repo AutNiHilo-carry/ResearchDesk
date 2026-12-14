@@ -63,7 +63,7 @@ python -m venv .venv
 
 命令行可用 `--report-policy split-v1` 试用事实与建议分行的写作策略，默认策略仍为 `v1`。也可用 `--report-policy direct-v1` 试用直接作答策略。两种策略的候选修订均受事实保留门槛约束。 [修订规则与离线诊断](docs/report-repair.md)
 
-[最终升级报告与源码学习路线](docs/upgrade-final-20261211.md)
+[最终升级报告与源码学习路线](docs/upgrade-final-20261211.md) · [交接、简历与第三方复现](docs/final-handoff.md)
 
 ## 验证与边界
 
